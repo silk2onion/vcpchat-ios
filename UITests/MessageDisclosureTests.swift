@@ -48,7 +48,9 @@ final class MessageDisclosureTests: XCTestCase {
         if !diary.waitForExistence(timeout: 3) { app.collectionViews.firstMatch.swipeDown() }
         XCTAssertTrue(diary.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(send.waitForExistence(timeout: 10)); send.tap()
-        XCTAssertTrue(prose("日记编号 note-407，计算结果 323。", in: app).waitForExistence(timeout: 15), app.debugDescription)
+        // The simulator can still be connecting after relaunch. The fixture
+        // issues this exact reply only after checking both call IDs and bodies.
+        XCTAssertTrue(prose("日记编号 note-407，计算结果 323。", in: app).waitForExistence(timeout: 60), app.debugDescription)
     }
     @MainActor func testHostedCallReloadAndReplay() throws { try hostedRound(background: false) }
     @MainActor func testHostedCallDurableTransferAndReplay() throws { try hostedRound(background: true) }

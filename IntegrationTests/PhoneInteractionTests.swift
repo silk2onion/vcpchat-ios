@@ -541,11 +541,21 @@ final class PhoneInteractionTests: XCTestCase {
 
     @MainActor func testBubbleHostIsTransparentInBothThemes() async throws {
         let web = WKWebView()
+        let window = try host(SchemeImageFixture(view: web))
+        defer { web.stopLoading(); window.isHidden = true }
         let sample = #"<div id="vcp-root" style="background:#faf5ef;color:#336699;border-radius:16px">卡片</div><p>正文</p>"#
         for dark in [false, true] {
             let page = HTMLIslandPolicy.document(sample, motion: false, media: false, dark: dark)
             web.loadHTMLString(page, baseURL: nil)
-            try await eventually("bubble page loaded") { !web.isLoading }
+            // A cold WebContent process may still expose the blank or previous
+            // document. Read computed styles only from the requested theme.
+            let theme = dark ? "dark" : "light"
+            let ready = "document.documentElement.dataset.vcpTheme === '\(theme)' && !!document.getElementById('vcp-root')"
+            let clock = ContinuousClock(), deadline = clock.now + .seconds(60)
+            while (try? await web.evaluateJavaScript(ready)) as? Bool != true {
+                guard clock.now < deadline else { return XCTFail("Missing \(theme) fixture document") }
+                try await Task.sleep(for: .milliseconds(150))
+            }
             let result = try await web.evaluateJavaScript("""
                 (() => { const css = el => getComputedStyle(el), card = css(document.querySelector('#vcp-root'));
                     return [css(document.documentElement).backgroundColor, css(document.body).backgroundColor,
