@@ -364,7 +364,12 @@ final class MessageDisclosureTests: XCTestCase {
                 web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.9)
             } else {
                 let image = app.buttons["打开图片：测试图片"].firstMatch
-                XCTAssertTrue(image.waitForExistence(timeout: 20)); image.tap()
+                XCTAssertTrue(image.waitForExistence(timeout: 20))
+                // XCTest on iOS 26 can return (-1,-1) as the AX hit point of a
+                // visible image button. Tap its displayed center as a user does.
+                let center = CGPoint(x: image.frame.midX, y: image.frame.midY)
+                XCTAssertTrue(app.collectionViews.firstMatch.frame.contains(center))
+                image.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             }
             let save = app.buttons["保存到照片"].firstMatch
             XCTAssertTrue(save.waitForExistence(timeout: 15)); save.tap()
