@@ -2,6 +2,28 @@ import XCTest
 import UIKit
 
 final class MessageDisclosureTests: XCTestCase {
+    @MainActor func testShareLongImageSelectsContextAndOpensSystemShare() {
+        continueAfterFailure = false
+        let app = XCUIApplication(), sample = "先看海边的路线。"
+        app.launchEnvironment["VCHAT_TEST_DISCLOSURE_MESSAGE"] = sample
+        app.launchEnvironment["VCHAT_TEST_LATER_MESSAGE"] = "再走到灯塔。"
+        app.launch()
+        let body = app.descendants(matching: .any).matching(NSPredicate(format: "value == %@ OR label == %@", sample, sample)).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 15))
+        body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: -8, dy: 8)).press(forDuration: 0.8)
+        app.buttons["分享为图片"].tap()
+        XCTAssertTrue(app.buttons["分享长图"].waitForExistence(timeout: 15), app.debugDescription)
+        app.buttons["share-select"].tap()
+        app.buttons.containing(NSPredicate(format:"label CONTAINS %@", "再走到灯塔")).firstMatch.tap()
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.buttons["share-select"].label.contains("2"))
+        let share = app.buttons["分享长图"]
+        XCTAssertTrue(share.waitForExistence(timeout: 15))
+        let shot = XCTAttachment(screenshot:app.screenshot()); shot.name = "Chat share preview"; shot.lifetime = .keepAlways; add(shot)
+        share.tap()
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 8), app.debugDescription)
+    }
+
     @MainActor func testGroupParallelDiaryAndCalculatorAfterRelaunch() throws {
         continueAfterFailure = false
         let base = try XCTUnwrap(ProcessInfo.processInfo.environment["VCHAT_STREAM_FIXTURE"])

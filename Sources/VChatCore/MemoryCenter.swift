@@ -35,15 +35,7 @@ public actor MemoryHumanTools {
     public func call(_ connection: MemoryConnection,tool: String,args: [String:JSONValue]) async throws -> JSONValue {
         guard !connection.chatKey.isEmpty else { throw ClientError.missingKey }
         guard ["LightMemo","DailyNote"].contains(tool) else { throw ClientError.server("记忆工具无效") }
-        var fields = [("tool_name",tool)]
-        for (key,value) in args.sorted(by: { $0.key < $1.key }) {
-            let text: String
-            switch value { case .string(let s): text = s; case .number: text = value.text; case .bool(let b): text = b ? "true" : "false"; default: throw ClientError.server("工具参数类型无效") }
-            guard key.range(of: "^[A-Za-z0-9_]+$",options: .regularExpression) != nil,text.range(of: "「[始末]」|<<<|>>>",options: .regularExpression) == nil else { throw ClientError.server("内容包含工具协议标记；请在已有文件的原文编辑器中保存这类示例") }
-            fields.append((key,text))
-        }
-        let body = "<<<[TOOL_REQUEST]>>>\n" + fields.map { "\($0.0):「始」\($0.1)「末」" }.joined(separator: ",\n") + "\n<<<[END_TOOL_REQUEST]>>>"
-        let reply = try await http.response(connection.configuration.endpoint("v1/human/tool"),method: "POST",headers: ["Authorization": "Bearer " + connection.chatKey,"Content-Type": "text/plain;charset=UTF-8"],body: Data(body.utf8),limit: 2_000_000)
+        let reply = try await HumanToolRequest.post(http, connection: connection.configuration, key: connection.chatKey, name: tool, arguments: args, limit: 2_000_000)
         guard (200..<300).contains(reply.status) else { throw ClientError.http(reply.status) }
         let value = try JSONDecoder().decode(JSONValue.self,from: reply.data)
         try Self.validate(value,secrets: [connection.chatKey,connection.password])

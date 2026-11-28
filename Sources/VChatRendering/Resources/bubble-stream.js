@@ -51,6 +51,35 @@
         })()`;
         document.head.appendChild(bridge); bridge.remove();
     }
+    // Only repair unreadable ink over a confirmed light surface. An author's
+    // theme rules, gradients, images and deliberately dark panels take priority.
+    function adaptLightInk() {
+        if (document.documentElement.dataset.vcpTheme !== 'light') return;
+        if (Array.from(mount.querySelectorAll('style')).some(s => /(?:light-theme|data-vcp-(?:host-)?theme|prefers-color-scheme)/i.test(s.textContent))) return;
+        const rgb = s => s.match(/[\d.]+/g)?.map(Number);
+        const lum = c => c.slice(0,3).map(n => n/255).map(n => n <= .04045 ? n/12.92 : ((n+.055)/1.055)**2.4)
+            .reduce((sum,n,i) => sum + n*[.2126,.7152,.0722][i],0);
+        function visit(el, surface) {
+            if (!(el instanceof HTMLElement) || /^(STYLE|SCRIPT|IMG|VIDEO|CANVAS)$/.test(el.tagName)) return;
+            const style = getComputedStyle(el), bg = rgb(style.backgroundColor);
+            if (bg && (bg[3] ?? 1) > 0) {
+                const alpha = bg[3] ?? 1;
+                surface = alpha === 1 ? bg : surface && bg.slice(0,3).map((v,i) => alpha*v+(1-alpha)*surface[i]);
+            }
+            if (style.backgroundImage !== 'none') surface = null;
+            if (surface && lum(surface) > .55 && Array.from(el.childNodes).some(n => n.nodeType===3 && n.textContent.trim())) {
+                const ink=rgb(style.color);
+                if (ink && lum(ink) > .30 && (lum(surface)+.05)/(lum(ink)+.05) < 3) {
+                    // Repair this element's text, without darkening inherited text in a nested dark card.
+                    for (const child of el.children) if (child instanceof HTMLElement && !child.style.color && getComputedStyle(child).color === style.color)
+                        child.style.color = style.color;
+                    el.style.setProperty('color','var(--secondary-text)', 'important');
+                }
+            }
+            for (const child of el.children) visit(child, surface);
+        }
+        for (const el of mount.children) visit(el, [255,255,255]);
+    }
     function apply() {
         frame = undefined;
         if (!pending) return;
@@ -128,7 +157,7 @@
             executed.set(active,key); script.replaceWith(active);
         }
         previousChildren = Array.from(mount.children,(node,i) => ({node, html:children[i]}));
-        if (!streaming && !lifecycleDelivered) { pageLifecycle(true); lifecycleDelivered = true; }
+        if (!streaming) { adaptLightInk(); if (!lifecycleDelivered) { pageLifecycle(true); lifecycleDelivered = true; } }
     }
     window.VCPBubbleStream = {
         displayDirect,

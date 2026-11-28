@@ -9,6 +9,7 @@ public struct ConnectionConfiguration: Codable, Sendable, Equatable {
     public var server: String
     public var model: String
     public var framesPerSecond: Int
+    public var legacyHumanTools = false
     public var endpointMode: EndpointMode
     public var temperature: Double
     public var sendTemperature: Bool
@@ -16,10 +17,11 @@ public struct ConnectionConfiguration: Codable, Sendable, Equatable {
         self.server = server; self.model = model; self.framesPerSecond = framesPerSecond
         self.endpointMode = endpointMode; self.temperature = temperature; self.sendTemperature = sendTemperature
     }
-    enum CodingKeys: String, CodingKey { case server, model, framesPerSecond, endpointMode, temperature, sendTemperature }
+    enum CodingKeys: String, CodingKey { case server, model, framesPerSecond, endpointMode, temperature, sendTemperature, legacyHumanTools }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(server: try c.decode(String.self, forKey: .server), model: try c.decodeIfPresent(String.self, forKey: .model) ?? "", framesPerSecond: try c.decodeIfPresent(Int.self, forKey: .framesPerSecond) ?? 60, endpointMode: try c.decodeIfPresent(EndpointMode.self, forKey: .endpointMode) ?? .standard, temperature: try c.decodeIfPresent(Double.self, forKey: .temperature) ?? 0.8, sendTemperature: try c.decodeIfPresent(Bool.self, forKey: .sendTemperature) ?? false)
+        legacyHumanTools = try c.decodeIfPresent(Bool.self, forKey: .legacyHumanTools) ?? false
     }
     public func baseURL() throws -> URL {
         var raw = server.trimmingCharacters(in: .whitespacesAndNewlines)

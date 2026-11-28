@@ -34,7 +34,25 @@ class Reply(BaseHTTPRequestHandler):
         self.wfile.write(str(gate.count).encode())
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/manual/v1/human/tool":
+            if self.headers.get("Authorization") != "Bearer test-manual":
+                self.send_error(401)
+                return
+            kind = self.headers.get_content_type()
+            if kind == "application/json":
+                details = json.loads(raw)
+            elif kind == "text/plain":
+                details = raw.decode()
+            else:
+                self.send_error(415)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"status": "success", "result": {"details": details}}).encode())
+            return
+        body = json.loads(raw)
         if self.path == "/group-fc/v1/chat/completions":
             # Mirror the backend wire contract: one status turn per call ID,
             # followed by ONE batch containing both tools' named result bodies.
