@@ -19,10 +19,7 @@ public enum ServerPath {
     }
     public static func join(_ root: String,_ name: String) throws -> String { try normalize(normalize(root) + "/" + NotePath.segment(name)) }
     public static func block(tool: String,command: String,args: [String: JSONValue]) throws -> String {
-        guard tool.range(of: "^[A-Za-z0-9_-]{1,80}$",options: .regularExpression) != nil else { throw ClientError.server("文件工具名称无效") }
-        let fields = [("tool_name",tool),("command",command)] + args.keys.sorted().map { ($0,args[$0]!.bool.map { $0 ? "true" : "false" } ?? args[$0]!.text) }
-        for (key,value) in fields { guard key.range(of: "^[A-Za-z0-9_]+$",options: .regularExpression) != nil,value.range(of: "「[始末]」|<<<|>>>",options: .regularExpression) == nil else { throw ClientError.server("参数含工具协议标记，无法通过此接口操作") } }
-        return "<<<[TOOL_REQUEST]>>>\n" + fields.map { "\($0.0):「始」\($0.1)「末」" }.joined(separator: ",\n") + "\n<<<[END_TOOL_REQUEST]>>>"
+        String(decoding: try HumanToolRequest.encode(name: tool, arguments: args.merging(["command": .string(command)]) { _, c in c }, legacy: true).data, as: UTF8.self)
     }
 }
 public struct RemoteFile: Sendable, Identifiable, Equatable {
@@ -37,8 +34,7 @@ public actor ServerFileClient {
     public init(configuration: ConnectionConfiguration,settings: ServerFileSettings,key: String,fileKey: String = "") { config = configuration; self.settings = settings; self.key = key; self.fileKey = fileKey }
     public func call(_ command: String,args: [String:JSONValue] = [:]) async throws -> (JSONValue,[JSONValue]) {
         guard !key.isEmpty else { throw ClientError.missingKey }
-        let body = try ServerPath.block(tool: settings.toolName,command: command,args: args)
-        let response = try await http.response(config.endpoint("v1/human/tool"),method: "POST",headers: ["Authorization": "Bearer " + key,"Content-Type": "text/plain"],body: Data(body.utf8))
+        let response = try await HumanToolRequest.post(http, connection: config, key: key, name: settings.toolName, arguments: args.merging(["command": .string(command)]) { _, c in c })
         let data = (try? JSONDecoder().decode(JSONValue.self,from: response.data)) ?? .null
         guard (200..<300).contains(response.status), data["status"].text != "error", data["success"].bool != false else { let message = data["error"].text.isEmpty ? "文件操作 HTTP \(response.status)" : data["error"].text; throw ClientError.server(JSONValue.string(message).redacting([key,fileKey]).text) }
         guard data["status"].text == "success" || data["success"].bool == true || data["result"] != .null else { throw ClientError.server("文件操作未返回成功状态") }

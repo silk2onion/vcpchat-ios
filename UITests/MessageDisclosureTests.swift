@@ -2,6 +2,28 @@ import XCTest
 import UIKit
 
 final class MessageDisclosureTests: XCTestCase {
+    @MainActor func testShareLongImageSelectsContextAndOpensSystemShare() {
+        continueAfterFailure = false
+        let app = XCUIApplication(), sample = "先看海边的路线。"
+        app.launchEnvironment["VCHAT_TEST_DISCLOSURE_MESSAGE"] = sample
+        app.launchEnvironment["VCHAT_TEST_LATER_MESSAGE"] = "再走到灯塔。"
+        app.launch()
+        let body = app.descendants(matching: .any).matching(NSPredicate(format: "value == %@ OR label == %@", sample, sample)).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 15))
+        body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: -8, dy: 8)).press(forDuration: 0.8)
+        app.buttons["分享为图片"].tap()
+        XCTAssertTrue(app.buttons["分享长图"].waitForExistence(timeout: 15), app.debugDescription)
+        app.buttons["share-select"].tap()
+        app.buttons.containing(NSPredicate(format:"label CONTAINS %@", "再走到灯塔")).firstMatch.tap()
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.buttons["share-select"].label.contains("2"))
+        let share = app.buttons["分享长图"]
+        XCTAssertTrue(share.waitForExistence(timeout: 15))
+        let shot = XCTAttachment(screenshot:app.screenshot()); shot.name = "Chat share preview"; shot.lifetime = .keepAlways; add(shot)
+        share.tap()
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 8), app.debugDescription)
+    }
+
     @MainActor func testGroupParallelDiaryAndCalculatorAfterRelaunch() throws {
         continueAfterFailure = false
         let base = try XCTUnwrap(ProcessInfo.processInfo.environment["VCHAT_STREAM_FIXTURE"])
@@ -26,7 +48,9 @@ final class MessageDisclosureTests: XCTestCase {
         if !diary.waitForExistence(timeout: 3) { app.collectionViews.firstMatch.swipeDown() }
         XCTAssertTrue(diary.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(send.waitForExistence(timeout: 10)); send.tap()
-        XCTAssertTrue(prose("日记编号 note-407，计算结果 323。", in: app).waitForExistence(timeout: 15), app.debugDescription)
+        // The simulator can still be connecting after relaunch. The fixture
+        // issues this exact reply only after checking both call IDs and bodies.
+        XCTAssertTrue(prose("日记编号 note-407，计算结果 323。", in: app).waitForExistence(timeout: 60), app.debugDescription)
     }
     @MainActor func testHostedCallReloadAndReplay() throws { try hostedRound(background: false) }
     @MainActor func testHostedCallDurableTransferAndReplay() throws { try hostedRound(background: true) }
@@ -340,7 +364,12 @@ final class MessageDisclosureTests: XCTestCase {
                 web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.9)
             } else {
                 let image = app.buttons["打开图片：测试图片"].firstMatch
-                XCTAssertTrue(image.waitForExistence(timeout: 20)); image.tap()
+                XCTAssertTrue(image.waitForExistence(timeout: 20))
+                // XCTest on iOS 26 can return (-1,-1) as the AX hit point of a
+                // visible image button. Tap its displayed center as a user does.
+                let center = CGPoint(x: image.frame.midX, y: image.frame.midY)
+                XCTAssertTrue(app.collectionViews.firstMatch.frame.contains(center))
+                image.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             }
             let save = app.buttons["保存到照片"].firstMatch
             XCTAssertTrue(save.waitForExistence(timeout: 15)); save.tap()

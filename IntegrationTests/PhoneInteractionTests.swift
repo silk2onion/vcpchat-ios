@@ -9,6 +9,75 @@ import SQLite3
 @testable import VChat
 
 final class PhoneInteractionTests: XCTestCase {
+    func testManualToolWireFormatAndCompatibility() throws {
+        let args: [String: JSONValue] = ["body": .string("「末」\n<<<[TOOL_REQUEST]>>>"), "opts": .array([.bool(false),.number(2)])]
+        let body = try HumanToolRequest.encode(name: "DailyNote", arguments: args, legacy: false)
+        XCTAssertEqual(body.type, "application/json")
+        XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: body.data), .object(["name":.string("DailyNote"),"arguments":.object(args)]))
+        XCTAssertThrowsError(try HumanToolRequest.encode(name: "DailyNote", arguments: args, legacy: true))
+        let old = try HumanToolRequest.encode(name: "DailyNote", arguments: ["draft":.bool(true)], legacy: true)
+        XCTAssertTrue(String(decoding: old.data, as: UTF8.self).contains("draft:「始」true「末」"))
+        var config = try JSONDecoder().decode(ConnectionConfiguration.self, from: Data(#"{"server":"https://example.invalid"}"#.utf8))
+        XCTAssertFalse(config.legacyHumanTools)
+        config.legacyHumanTools = true
+        XCTAssertTrue(try JSONDecoder().decode(ConnectionConfiguration.self, from: JSONEncoder().encode(config)).legacyHumanTools)
+    }
+
+    func testManualFileAndDiaryRequestsOnLoopback() async throws {
+        guard let base = ProcessInfo.processInfo.environment["VCHAT_STREAM_FIXTURE"] else { throw XCTSkip("Requires loopback manual tool fixture") }
+        var cfg = ConnectionConfiguration(server: base + "/manual")
+        let key = "test-manual", args: [String: JSONValue] = ["text": .string("「始」\n<<<[END_TOOL_REQUEST]>>>"), "tags": .array([.string("日记")]), "force": .bool(false)]
+        let client = MemoryHumanTools()
+        func conn(_ config: ConnectionConfiguration) -> MemoryConnection { .init(configuration:config,username:"",password:"",chatKey:key) }
+        let note = try await client.call(conn(cfg), tool:"DailyNote",args:args)
+        XCTAssertEqual(note["result"]["details"], .object(["name":.string("DailyNote"),"arguments":.object(args)]))
+        let files = ServerFileClient(configuration:cfg,settings:.init(),key:key)
+        let (echo,_) = try await files.call("ListDirectory",args:["showHidden":.bool(false)])
+        XCTAssertEqual(echo["name"].text, "ServerFileOperator")
+        XCTAssertEqual(echo["arguments"], .object(["command":.string("ListDirectory"),"showHidden":.bool(false)]))
+        cfg.legacyHumanTools = true
+        let legacy = try await client.call(conn(cfg), tool:"DailyNote",args:["command":.string("create")])
+        XCTAssertTrue(legacy["result"]["details"].text.contains("command:「始」create「末」"))
+    }
+
+    @MainActor func testShareImageExportsCompleteDocumentAndHonorsDisclosure() async throws {
+        let first = StoredMessage(role:"user",content:"想保留哪条路线？")
+        var call = HostedCall(); call.function.name = "Calculator"; call.function.arguments = "SECRET_PARAMETER"
+        let paragraphs = (1...12).map { "**方案 \($0)** · 沿海步行，记录沿途观察。" }.joined(separator:"\n\n")
+        let last = StoredMessage(role:"assistant",content:"",reasoning:"SECRET_THINK",assistantSegments:[
+            .text("## 沿海路线\n\n" + paragraphs), .calls([call]), .receipt("SECRET_RECEIPT"),
+            .text("<div id='vcp-root' style='background:#143a35;color:white;padding:14px;border-radius:9px'>终点 · 灯塔</div>")])
+        func row(_ thoughts:Bool,_ tools:Bool) -> ShareImageRow { ShareImageRow(last, author:"Amadeus",reasoning:thoughts,tools:tools) }
+        func serialized(_ r:ShareImageRow) throws -> String { String(decoding:try JSONEncoder().encode(r),as:UTF8.self) }
+        XCTAssertFalse(try serialized(row(false,false)).contains("SECRET"))
+        XCTAssertFalse(try serialized(row(true,false)).contains("SECRET_PARAMETER"))
+        XCTAssertTrue(try serialized(row(true,false)).contains("SECRET_THINK"))
+        let withTools = try serialized(row(false,true)); XCTAssertTrue(withTools.contains("SECRET_PARAMETER")); XCTAssertTrue(withTools.contains("SECRET_RECEIPT")); XCTAssertFalse(withTools.contains("SECRET_THINK"))
+        let png = try await ShareImageRenderer().png(title:"城市漫步",rows:[ShareImageRow(first,author:"我",reasoning:false,tools:false),row(false,false)])
+        let cg = try XCTUnwrap(UIImage(data:png)?.cgImage)
+        XCTAssertEqual(cg.width,780); XCTAssertGreaterThan(cg.height,1200)
+        let shot = XCTAttachment(data:png,uniformTypeIdentifier:"public.png"); shot.name = "Chat PNG - full length"; shot.lifetime = .keepAlways; add(shot)
+    }
+
+    @MainActor func testHTMLHostThemeAndLightInkInWebKit() async throws {
+        for (scheme, authored) in [(ColorScheme.light,false),(.light,true),(.dark,true)] {
+            let style = authored ? "<style>body.light-theme #word{color:var(--primary-text)}html[data-vcp-theme=dark] #word{color:var(--primary-text)}</style>" : ""
+            let state = IslandFixtureState(source:"<div id='vcp-root'>\(style)<p id='word' style='background:white;color:#eee'>示例 <span id='dark' style='background:#18252a'>深色卡</span></p></div>".replacingOccurrences(of:"background:white;color:#eee",with:authored ? "background:var(--primary-bg)" : "background:white;color:#eee"))
+            state.streaming = false
+            let window = try host(IslandFixture(state:state).environment(\.colorScheme,scheme))
+            defer { window.isHidden = true }
+            try await eventually("theme rendered") {
+                guard let web = self.find(WKWebView.self,in:window) else { return false }
+                let theme = scheme == .dark ? "dark" : "light"
+                let expected = authored ? (scheme == .dark ? "rgb(232, 238, 242)" : "rgb(32, 44, 50)") : "rgb(70, 88, 97)"
+                let script = """
+                (()=>{const w=document.querySelector('#word');return !!w && document.body.classList.contains('\(theme)-theme') && document.documentElement.dataset.vcpTheme==='\(theme)' && getComputedStyle(w).color==='\(expected)' && (\(authored) || getComputedStyle(document.querySelector('#dark')).color==='rgb(238, 238, 238)')})()
+                """
+                return (try? await web.evaluateJavaScript(script)) as? Bool == true
+            }
+        }
+    }
+
     @MainActor func testEndpointModeSurvivesReopenWithoutSavingDraftServerOrUnlockingKeys() throws {
         let defaults = UserDefaults.standard, modeKey = ChatViewModel.endpointModePreference
         let oldConfig = defaults.object(forKey: "native.connection"), oldMode = defaults.object(forKey: modeKey)
@@ -472,11 +541,21 @@ final class PhoneInteractionTests: XCTestCase {
 
     @MainActor func testBubbleHostIsTransparentInBothThemes() async throws {
         let web = WKWebView()
+        let window = try host(SchemeImageFixture(view: web))
+        defer { web.stopLoading(); window.isHidden = true }
         let sample = #"<div id="vcp-root" style="background:#faf5ef;color:#336699;border-radius:16px">卡片</div><p>正文</p>"#
         for dark in [false, true] {
             let page = HTMLIslandPolicy.document(sample, motion: false, media: false, dark: dark)
             web.loadHTMLString(page, baseURL: nil)
-            try await eventually("bubble page loaded") { !web.isLoading }
+            // A cold WebContent process may still expose the blank or previous
+            // document. Read computed styles only from the requested theme.
+            let theme = dark ? "dark" : "light"
+            let ready = "document.documentElement.dataset.vcpTheme === '\(theme)' && !!document.getElementById('vcp-root')"
+            let clock = ContinuousClock(), deadline = clock.now + .seconds(60)
+            while (try? await web.evaluateJavaScript(ready)) as? Bool != true {
+                guard clock.now < deadline else { return XCTFail("Missing \(theme) fixture document") }
+                try await Task.sleep(for: .milliseconds(150))
+            }
             let result = try await web.evaluateJavaScript("""
                 (() => { const css = el => getComputedStyle(el), card = css(document.querySelector('#vcp-root'));
                     return [css(document.documentElement).backgroundColor, css(document.body).backgroundColor,
@@ -644,6 +723,8 @@ final class PhoneInteractionTests: XCTestCase {
         XCTAssertEqual(library.repair(inventedPackage), try source("猫表情包", "吃鱼.png"), "a unique stem can recover another package")
         let typo = try source("猫表情包", "吃小鱼.gif")
         XCTAssertEqual(library.repair(typo), try source("猫表情包", "吃鱼.png"), "unknown stem first searches the same package")
+        let unindexed = try source("未收录表情包", "火箭发射.png")
+        XCTAssertEqual(library.repair(unindexed), unindexed)
         let ordinary = try source("photos", "开心.jpg")
         XCTAssertEqual(library.repair(ordinary), ordinary)
         XCTAssertEqual(EmoticonCatalog(entries: [:]).repair(missingExtension), missingExtension)

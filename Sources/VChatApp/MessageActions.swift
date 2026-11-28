@@ -12,6 +12,7 @@ struct MessageActions<Content: View>: View {
     let message: MessageViewModel
     let model: ChatViewModel
     @ViewBuilder var content: Content
+    @State private var sharingImage = false
     @State private var editing = false
     @State private var text = ""
     @State private var copied = false
@@ -50,6 +51,9 @@ struct MessageActions<Content: View>: View {
             do { let value = try await model.displayedText(message); if !Task.isCancelled { displayed = value } }
             catch { if !Task.isCancelled { model.rooms[message.topicID]?.error = error.localizedDescription } }
         }
+        #if os(iOS)
+        .sheet(isPresented: $sharingImage) { MessageShareSheet(model: model, source: message) }
+        #endif
         .sheet(isPresented: $editing) {
             NavigationStack {
                 VStack(spacing: 12) { TextEditor(text: $text).scrollContentBackground(.hidden).font(.body); if let error = model.rooms[message.topicID]?.error { Text(error).foregroundStyle(.red).font(.caption) } }.padding(16)
@@ -106,6 +110,12 @@ struct MessageActions<Content: View>: View {
             }
         }
         ShareLink(item: displayed ?? "") { Label("分享消息", systemImage: "square.and.arrow.up") }.disabled(displayed == nil)
+        #if os(iOS)
+        Button("分享为图片", systemImage: "photo.on.rectangle") {
+            showingActions = false
+            Task { @MainActor in await Task.yield(); sharingImage = true }
+        }.disabled(streaming)
+        #endif
         if message.role == "assistant" { Button("朗读消息", systemImage: "speaker.wave.2") { read() } }
         Divider()
         Button("从这里另开话题", systemImage: "arrow.triangle.branch") {

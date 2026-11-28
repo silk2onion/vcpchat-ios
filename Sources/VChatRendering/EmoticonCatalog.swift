@@ -9,7 +9,6 @@ public final class EmoticonCatalog: @unchecked Sendable, Equatable {
     public let entries: [String:[String]]
     public let count: Int
     private struct Entry: Sendable { let pack, file, packKey, stem: String }
-    private let items: [Entry]
     private let stems: [String:[Entry]], packs: [String:[Entry]]
     private static func key(_ name: String) -> String { name.precomposedStringWithCanonicalMapping.lowercased() }
     private static func safe(_ s: String) -> Bool {
@@ -25,7 +24,7 @@ public final class EmoticonCatalog: @unchecked Sendable, Equatable {
                 clean[pack,default: []].append(file)
             }
         }
-        self.entries = clean; items = list; count = list.count
+        self.entries = clean; count = list.count
         stems = Dictionary(grouping: list, by: \.stem); packs = Dictionary(grouping: list, by: \.packKey)
         matches.countLimit = 256
     }
@@ -66,20 +65,16 @@ public final class EmoticonCatalog: @unchecked Sendable, Equatable {
             for e in exact { let s = Self.similarity(pk,e.packKey); if s > score { best = e; score = s } }
             return best
         }
-        let group = packs[pk]
-        var winner: Entry?, score = -1.0, packScores: [String:Double] = [:]
-        for e in group ?? items {
-            var s = Self.similarity(stem,e.stem)
-            if group == nil {
-                let ps = packScores[e.packKey] ?? Self.similarity(pk,e.packKey)
-                packScores[e.packKey] = ps; s = 0.8*s + 0.2*ps
-            }
+        guard let group = packs[pk] else { return nil }
+        var winner: Entry?, score = -1.0
+        for e in group {
+            let s = Self.similarity(stem,e.stem)
             if s > score { winner = e; score = s }
         }
         return winner
     }
     public func repair(_ url: URL) -> URL {
-        guard let pair=Self.pair(url), !items.isEmpty, var c=URLComponents(url:url,resolvingAgainstBaseURL:false) else { return url }
+        guard let pair=Self.pair(url), count > 0, var c=URLComponents(url:url,resolvingAgainstBaseURL:false) else { return url }
         let key = (pair.pack + "/" + pair.file) as NSString
         let suffix: String
         if let hit = matches.object(forKey:key) { suffix = hit as String }
