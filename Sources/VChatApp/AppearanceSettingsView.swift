@@ -43,7 +43,7 @@ struct AppearanceSettingsView: View {
                 }
             }.padding(20).frame(maxWidth: 760).frame(maxWidth: .infinity)
         }.buttonStyle(WorkspacePress()).tint(palette.accent).foregroundStyle(palette.ink)
-        .background(ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea()).navigationTitle("外观")
+        .workspaceWallpaperSurface().navigationTitle("外观")
         .onChange(of: Choice(theme: model.appearance.theme, wallpaper: model.appearance.wallpaper, custom: model.appearance.wallpaperCustom)) { _, _ in Task { await model.saveAppearance() } }
         .onDisappear { Task { await model.saveAppearance() } }
         .onChange(of: photo) { _, item in

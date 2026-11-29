@@ -63,7 +63,7 @@ struct FileLibraryView: View {
                     if case .success(let urls) = result { work { let reader = LocalFileImporter(); for url in urls { let (name,mime,data) = try await reader.read(url); try await model.store?.addFile(name: name,mime: mime,bytes: data) }; await model.refreshAttachmentMetadata(); notice = "文件已保存在本机" } }
                 }
             }
-        }.navigationTitle("文件").buttonStyle(WorkspacePress()).foregroundStyle(palette.ink).background(ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea())
+        }.navigationTitle("文件").buttonStyle(WorkspacePress()).foregroundStyle(palette.ink).workspaceWallpaperSurface()
         .task { await refresh() }.onChange(of: removed) { _, _ in Task { await refresh() } }
         .sheet(item: $selected, onDismiss: { Task { await refresh() } }) { LocalFileDetail(model: model, file: $0) }
     }

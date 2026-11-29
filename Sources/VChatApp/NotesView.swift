@@ -32,7 +32,7 @@ struct NotesView: View {
                     else if notes.isEmpty { VStack(spacing: 12) { Text(removed ? "没有已删除笔记" : "从一条本地笔记开始").font(.system(size: 19,weight: .semibold)); Text("本机笔记不会自动上传到服务器。").font(.system(size: 14)).foregroundStyle(palette.muted) }.frame(maxWidth: .infinity).padding(.vertical,90) }
                 }.padding(.horizontal,20).padding(.bottom,28).frame(maxWidth: 760).frame(maxWidth: .infinity)
             }.scrollDismissesKeyboard(.interactively) }
-        }.navigationTitle("笔记").buttonStyle(WorkspacePress()).foregroundStyle(palette.ink).background(ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea())
+        }.navigationTitle("笔记").buttonStyle(WorkspacePress()).foregroundStyle(palette.ink).workspaceWallpaperSurface()
         .task { await refresh() }.onChange(of: removed) { _, _ in Task { await refresh() } }
         .sheet(item: $editing,onDismiss: { Task { await refresh() } }) { NoteEditor(model: model,note: $0,removed: removed) }
     }

@@ -17,6 +17,16 @@ public struct FileNodeSettings: Codable, Sendable, Equatable {
     }
 }
 extension FileNodeSettings {
+    public var removalScope: String? {
+        guard let url = try? MobileFileTool.endpoint(server:server,key:"scope") else { return nil }
+        return deviceID + "|" + url.absoluteString
+    }
+    public func removal(topic: ChatTopic, agent: VCPAgent?) -> SharedRemoval? {
+        guard topic.ownerType=="agent",let agent,agent.id==topic.ownerId,topicTools.sponsor,
+              topicTools.writableAgents.contains(agent.id),let scope=removalScope,
+              topic.id.range(of:"^[A-Za-z0-9_-]{1,160}$",options:.regularExpression) != nil else {return nil}
+        return SharedRemoval(scope:scope,maid:agent.name,topic:topic.id)
+    }
     public func contactActivity(for config: ConnectionConfiguration, eventID: String) -> ContactActivity? {
         guard enabled, let node = try? MobileFileTool.endpoint(server: server, key: "origin-check"),
               let api = try? config.chatEndpoint(), let host = node.host?.lowercased(),
@@ -68,14 +78,22 @@ public actor MobileFileNode {
     private var timeout: Task<Void,Never>?
     private var generation: UUID?
     private var continuation: AsyncStream<String>.Continuation?
+    private var removedTopics = Set<String>()
+    private var sessionSettings: FileNodeSettings?
     private var acknowledged = false
+    public func sendRemoval(_ removal: SharedRemoval) async {
+        guard sessionSettings?.removalScope==removal.scope else { return };removedTopics.insert(removal.topic)
+        guard acknowledged else {return}
+        do { try await socket.send(.object(["type":.string("shared_delete_request"),"data":.object(["maid":.string(removal.maid),"topic":.string(removal.topic)])])) }
+        catch { await socket.close() } // persisted outbox drains on reconnect
+    }
     public init(folders: ConnectedFolders, store: ChatStore? = nil, rerank: RecallRerankSettings = .init(), rerankKey: String = "", topicChanged: (@Sendable (String) async -> Void)? = nil,sharedNotice: (@Sendable (String,String,String) async -> Void)? = nil, sharedReply: (@Sendable (SharedReplyUpdate) async -> Bool)? = nil) {
         self.sharedReply = sharedReply
         self.sharedNotice=sharedNotice
         self.folders = folders; self.store = store; self.rerank = rerank; self.rerankKey = rerankKey; self.topicChanged = topicChanged
     }
     public func start(_ settings: FileNodeSettings,key: String) async throws -> AsyncStream<String> {
-        await stop(); let url = try MobileFileTool.endpoint(server: settings.server,key: key), manifest = try MobileFileTool.manifest(deviceID: settings.deviceID), id = UUID(); generation = id
+        await stop(); let url = try MobileFileTool.endpoint(server: settings.server,key: key), manifest = try MobileFileTool.manifest(deviceID: settings.deviceID), id = UUID(); generation = id; sessionSettings = settings
         let topics = try MobileTopicTool.manifests(deviceID: settings.deviceID,policy: settings.topicTools)
         guard topics.isEmpty || store != nil else { throw ClientError.server("话题工具需要本机数据库") }
         let tools = [manifest] + topics
@@ -90,13 +108,37 @@ public actor MobileFileNode {
                     guard generation == id, !Task.isCancelled else { return }
                     if message["type"].text == "connection_ack" {
                         timeout?.cancel(); acknowledged = true
-                        try await socket.send(.object(["type": .string("register_tools"),"data": .object(["serverName": .string(settings.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "VCPChat Mobile" : settings.name),"capabilities": .object(["contactDeviceId": .string(settings.deviceID),"sharedTopics": .number(1),"sharedStreams": .number(sharedReply != nil && settings.topicTools.sponsor ? 1 : 0)]), "tools": .array(tools)])]))
+                        try await socket.send(.object(["type": .string("register_tools"),"data": .object(["serverName": .string(settings.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "VCPChat Mobile" : settings.name),"capabilities": .object(["contactDeviceId": .string(settings.deviceID),"sharedTopics": .number(1),"sharedDeletes": .number(settings.topicTools.sponsor ? 1 : 0),"sharedStreams": .number(sharedReply != nil && settings.topicTools.sponsor ? 1 : 0)]), "tools": .array(tools)])]))
+                        if settings.topicTools.sponsor,let store {
+                            removedTopics.removeAll()
+                            for r in try await store.records(SharedRemoval.self,kind:"shared-removal") where r.scope==settings.removalScope {
+                                removedTopics.insert(r.topic);guard r.pending else {continue}
+                                if (try? await store.topicAgent(.object(["maid":.string(r.maid)]),policy:settings.topicTools,writing:true)) != nil { await sendRemoval(r) }
+                            }
+                        }
                         c.yield("已连接"); continue
+                    }
+                    if acknowledged,["shared_delete_received","shared_topic_removed"].contains(message["type"].text),let store,let scope=settings.removalScope {
+                        let d=message["data"],tid=d["topic"].text,maid=d["maid"].text
+                        guard settings.topicTools.sponsor,tid.range(of:"^[A-Za-z0-9_-]{1,160}$",options:.regularExpression) != nil,
+                              let agent=try? await store.topicAgent(.object(["maid":.string(maid)]),policy:settings.topicTools,writing:true) else {continue}
+                        let r=SharedRemoval(scope:scope,maid:maid,topic:tid,pending:false)
+                        if message["type"].text=="shared_delete_received" {
+                            guard let old=try await store.sharedRemoval(r.key),old.maid==maid else {continue}
+                            try await store.put(r,kind:"shared-removal",id:r.key)
+                        } else {
+                            let existing = try await store.records(ChatTopic.self,kind:"topic").first{$0.id==tid}
+                            guard existing == nil || (existing?.ownerId==agent.id && existing?.ownerType=="agent") else {continue}
+                            try await store.removeTopic(tid,shared:r);removedTopics.insert(tid);await topicChanged?(tid)
+                            try await socket.send(.object(["type":.string("shared_delete_applied"),"data":d]))
+                        }
+                        continue
                     }
                     if acknowledged, message["type"].text == "shared_stream", settings.topicTools.sponsor, let sharedReply {
                         let f = message["data"], scope = f["scope"], maid = scope["itemId"].text
                         let tid = scope["topicId"].text, mid = f["id"].text
                         guard scope["itemType"].text == "agent", !maid.isEmpty, !tid.isEmpty, !mid.isEmpty else { continue }
+                        if removedTopics.contains(tid) {continue}
                         if f["kind"].text == "streamEnd" {
                             _ = await sharedReply(.end(id:mid,topic:tid))
                         } else if f["kind"].text == "stream", case .string(let body) = f["body"],
@@ -118,6 +160,12 @@ public actor MobileFileNode {
                     do {
                         if data["toolName"].text == manifest["name"].text { answer["result"] = try await MobileFileTool.execute(data["toolArgs"],requestID: requestID,folders: folders) }
                         else {
+                            let a=data["toolArgs"]
+                            if removedTopics.contains(a["topic_id"].text),["ApplySharedMessage","NotifySharedTopic"].contains(a["command"].text),let scope=settings.removalScope,
+                               let r=try await store?.sharedRemoval(scope+"|"+a["topic_id"].text),r.maid==a["maid"].text {
+                                await sendRemoval(r)
+                                throw ClientError.server("此共享话题已删除")
+                            }
                             let reply = try await executeTopic(tool: data["toolName"].text,args: data["toolArgs"],requestID: requestID,policy: settings.topicTools)
                             answer["result"] = .object(["status": .string("success"),"result": .object(["details": reply.value,"content": .array([.object(["type": .string("text"),"text": .string(reply.value.pretty)])])])])
                             if reply.value["show_notice"].bool == true { let a=data["toolArgs"]; await sharedNotice?(a["topic_id"].text,a["topic_name"].text,a["message"].text) }; if let topicID = reply.changedTopicID { await topicChanged?(topicID) }
@@ -163,7 +211,7 @@ public actor MobileFileNode {
         } else {
             guard policy.sponsor,(MobileTopicTool.sponsorCommands.contains(command) || ["DescribeSharedTopic","ApplySharedMessage","NotifySharedTopic"].contains(command)) else { throw ClientError.server("TopicSponsor指令未启用或不支持") }
         }
-        return try await store.executeTopicTool(command,arguments: args,requestID: requestID,policy: policy)
+        return try await store.executeTopicTool(command,arguments: args,requestID: requestID,policy: policy,removalScope:sessionSettings?.removalScope)
     }
-    public func stop() async { generation = nil; _ = await sharedReply?(.reset); task?.cancel(); task = nil; timeout?.cancel(); timeout = nil; await socket.close(); continuation?.yield("未连接"); continuation?.finish(); continuation = nil }
+    public func stop() async { generation = nil; acknowledged=false; sessionSettings=nil; _ = await sharedReply?(.reset); task?.cancel(); task = nil; timeout?.cancel(); timeout = nil; await socket.close(); continuation?.yield("未连接"); continuation?.finish(); continuation = nil }
 }

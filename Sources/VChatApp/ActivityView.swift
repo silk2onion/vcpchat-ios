@@ -45,7 +45,7 @@ struct ActivityView: View {
             if let error = model.activity.error { Text(error).font(.system(size: 13)).foregroundStyle(.red).padding(.horizontal,18) }
             if entries.isEmpty { empty.frame(maxWidth: .infinity,maxHeight: .infinity) }
             else { ScrollView { LazyVStack(alignment: .leading,spacing: 14) { ForEach(entries.prefix(limit)) { ActivityCard(entry: $0,model: model) }; if entries.count > limit { Button("再显示 30 条") { limit += 30 }.workspaceAction(palette) } }.padding(.horizontal,16).padding(.bottom,25) } }
-        }.buttonStyle(WorkspacePress()).foregroundStyle(palette.ink).background { if close != nil { palette.solid.ignoresSafeArea() } else { ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea() } }.navigationTitle("通知中心")
+        }.buttonStyle(WorkspacePress()).foregroundStyle(palette.ink).background { if close != nil { palette.solid.ignoresSafeArea() } }.workspaceWallpaperSurface(enabled: close == nil).navigationTitle("通知中心")
         .onChange(of: section) { _,_ in filter = .all; limit = 30 }.onChange(of: filter) { _,_ in limit = 30 }
         .task { await model.activity.markRead() }
         .sheet(isPresented: $connection) { ConnectionView(model: model,focusLogs: true) }

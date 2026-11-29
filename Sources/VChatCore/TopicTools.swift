@@ -146,13 +146,14 @@ extension ChatStore {
         guard (writing ? policy.writableAgents : policy.readers).contains(agent.id) else { throw ClientError.server("用户未授权访问该Agent") }
         return agent
     }
-    public func executeTopicTool(_ command: String, arguments args: JSONValue, requestID: String, policy: TopicToolPolicy) async throws -> TopicToolReply {
+    public func executeTopicTool(_ command: String, arguments args: JSONValue, requestID: String, policy: TopicToolPolicy, removalScope: String? = nil) async throws -> TopicToolReply {
         let writing = ["CreateTopic","ReplyToTopic"].contains(command)
         if ["DescribeSharedTopic","ApplySharedMessage","NotifySharedTopic"].contains(command) {
             let agent = try await topicAgent(args,policy:policy,writing:true)
             let tid=args["topic_id"].text, mid=args["message_id"].text
             guard policy.sponsor,!tid.isEmpty else {throw ClientError.server("共享话题未授权")}
             return try await pool.write { db in
+                if let removalScope,try Self.toolRecord(SharedRemoval.self,db,kind:"shared-removal",id:removalScope+"|"+tid) != nil {throw ClientError.server("此共享话题已删除")}
                 let old=try Self.toolRecord(ChatTopic.self,db,kind:"topic",id:tid)
                 guard old == nil || (old?.ownerType=="agent" && old?.ownerId==agent.id) else {throw ClientError.server("话题与 Agent 不匹配")}
                 if command=="DescribeSharedTopic"{return TopicToolReply(value:.object(["topic_id":old.map{.string($0.id)} ?? .null,"topic_name":old.map{.string($0.title)} ?? .null]),changedTopicID:nil)}

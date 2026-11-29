@@ -52,7 +52,7 @@ struct ChatView: View {
                 }.buttonStyle(WorkspacePress()).padding(.horizontal,10).padding(.vertical,5).workspaceGlass(WorkspacePalette(theme: model.appearance.theme),radius: 25).padding(.horizontal,14).padding(.top,9)
                 Text(model.modelTitle).lineLimit(1).frame(maxWidth: .infinity,alignment: .leading).font(.system(size: 11)).foregroundStyle(WorkspacePalette(theme: model.appearance.theme).muted).padding(.horizontal,26).padding(.top,7).padding(.bottom,9)
             }
-            .background(ThemeWallpaper(model.appearance, animations: model.renderOptions.motion).ignoresSafeArea())
+            .workspaceWallpaperSurface()
             .navigationTitle(model.ownerName)
             .task(id: model.activeTopicID) { await model.markTopicRead(model.activeTopicID); model.prefetchLocation() }
             .onChange(of: model.topicStates[model.activeTopicID]?.unread) { _,unread in

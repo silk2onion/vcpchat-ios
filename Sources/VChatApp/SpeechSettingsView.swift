@@ -31,7 +31,7 @@ struct SpeechSettingsView: View {
                 }.padding(18).workspaceGlass(palette)
                 Button(saved ? "已保存" : "保存语音设置") { Task { saved = await model.saveServices(); error = saved ? nil : model.error } }.workspaceAction(palette,primary: true)
             }.padding(20).frame(maxWidth: 760).frame(maxWidth: .infinity)
-        }.buttonStyle(WorkspacePress()).navigationTitle("语音与朗读").background(ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea())
+        }.buttonStyle(WorkspacePress()).navigationTitle("语音与朗读").workspaceWallpaperSurface()
         .sheet(isPresented: $choosing) { VoicePicker(voices: model.speech.voices,selection: $model.services.speech.voice) }
     }
 }

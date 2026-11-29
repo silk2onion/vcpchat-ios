@@ -78,7 +78,7 @@ struct ProfileEditor: View {
                 Button("保存") { Task { if await model.saveProfile(profile) { dismiss() } } }.workspaceAction(palette,primary: true)
                 NavigationLink { RemoteNotesView(model: model).workspaceDetailNavigation() } label: { WorkspaceMenuRow(title: "服务器日记账号",icon: "notes",color: palette.accent,subtitle: "管理员连接与服务器日记") }.workspaceGlass(palette)
             }.padding(20).frame(maxWidth: 760).frame(maxWidth: .infinity) }
-        }.workspacePageNavigation(title: "个人资料",palette: palette,note: "本机保存").buttonStyle(WorkspacePress()).background(VChatRendering.ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea())
+        }.workspacePageNavigation(title: "个人资料",palette: palette,note: "本机保存").buttonStyle(WorkspacePress()).workspaceWallpaperSurface()
         .sheet(isPresented: $avatar) { AvatarEditor(image: $profile.avatar,name: profile.name.isEmpty ? "我" : profile.name,kind: .personal) }
     }
 }

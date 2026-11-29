@@ -55,7 +55,7 @@ struct LocationSettingsView: View {
                 }
             }.padding(20).frame(maxWidth: 760).frame(maxWidth: .infinity)
         }.navigationTitle("位置共享").foregroundStyle(palette.ink).tint(palette.accent)
-            .background(ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea())
+            .workspaceWallpaperSurface()
             .onChange(of: model.locationSettings) { _,_ in Task { await model.saveLocationSettings() } }
     }
     private func sectionTitle(_ text: String) -> some View { Text(text).font(.system(size: 14,weight: .medium)).foregroundStyle(palette.muted).padding(.leading,6) }
@@ -88,7 +88,7 @@ struct SavedPlacesView: View {
                 }
             }.padding(20).frame(maxWidth: 760).frame(maxWidth: .infinity)
         }.navigationTitle("常用地点").foregroundStyle(palette.ink).tint(palette.accent)
-        .background(ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea())
+        .workspaceWallpaperSurface()
         .sheet(item: $editing) { LocationPlaceEditor(model: model,place: $0) }
         .confirmationDialog("删除这个常用地点？",isPresented: Binding(get: { removing != nil },set: { if !$0 { removing = nil } }),titleVisibility: .visible,presenting: removing) { place in
             Button("删除地点",role: .destructive) { Task { await model.removeLocationPlace(place.id) } }

@@ -36,8 +36,24 @@ private struct WorkspaceBackdrop: View {
 }
 
 extension View {
+    // The workspace owns the wallpaper. A presented sheet supplies its own stationary background.
+    @ViewBuilder func workspaceWallpaperSurface(enabled: Bool = true) -> some View {
+        if enabled {
+            #if os(iOS)
+            if #available(iOS 18, *) {
+                self.containerBackground(.clear, for: .navigation)
+                    .presentationBackground { WorkspaceBackdrop() }
+            } else {
+                self.background { NavigationCanvas17() }
+                    .presentationBackground { WorkspaceBackdrop() }
+            }
+            #else
+            self.background { WorkspaceBackdrop() }
+            #endif
+        } else { self }
+    }
     func workspacePageSurface() -> some View {
-        frame(maxWidth: .infinity, maxHeight: .infinity).background { WorkspaceBackdrop() }
+        frame(maxWidth: .infinity, maxHeight: .infinity).workspaceWallpaperSurface()
     }
 }
 
@@ -48,7 +64,7 @@ struct WorkspaceList<Content: View>: View {
     var body: some View {
         List { content().listRowBackground(WorkspacePalette(theme: theme).glass) }
             .scrollContentBackground(.hidden)
-            .background { if !embedded { WorkspaceBackdrop() } }
+            .workspaceWallpaperSurface(enabled: !embedded)
     }
 }
 
@@ -58,7 +74,7 @@ struct WorkspaceForm<Content: View>: View {
     var body: some View {
         Form { content().listRowBackground(WorkspacePalette(theme: theme).glass) }
             .scrollContentBackground(.hidden)
-            .background { WorkspaceBackdrop() }
+            .workspaceWallpaperSurface()
     }
 }
 
@@ -266,3 +282,25 @@ struct WorkspaceSegments: View {
         HStack(spacing: 4) { ForEach(Array(titles.enumerated()),id: \.offset) { index,title in Button { withAnimation(motion ? .easeOut(duration: 0.16) : nil) { selection = index } } label: { Text(title).font(.system(size: 13,weight: .semibold)).foregroundStyle(selection == index ? palette.ink : palette.muted).frame(maxWidth: .infinity).frame(minHeight: 38).background(selection == index ? palette.glass : .clear,in: RoundedRectangle(cornerRadius: 10)) }.accessibilityAddTraits(selection == index ? [.isSelected] : []) } }.padding(4).background(palette.input,in: RoundedRectangle(cornerRadius: 13)).buttonStyle(WorkspacePress())
     }
 }
+
+#if os(iOS)
+// iOS 17 has no .navigation containerBackground placement. Clear this page's own
+// navigation canvas without changing global UINavigationController appearance.
+private struct NavigationCanvas17: UIViewControllerRepresentable {
+    final class Probe: UIViewController {
+        override func loadView() { view = UIView(); view.isUserInteractionEnabled = false }
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            guard let navigationController else { return }
+            var owner = parent
+            while let page = owner, page !== navigationController {
+                page.view.backgroundColor = .clear
+                owner = page.parent
+            }
+            navigationController.view.backgroundColor = .clear
+        }
+    }
+    func makeUIViewController(context: Context) -> Probe { Probe() }
+    func updateUIViewController(_ controller: Probe, context: Context) {}
+}
+#endif

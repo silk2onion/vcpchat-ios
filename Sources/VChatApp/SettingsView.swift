@@ -69,7 +69,7 @@ struct SettingsView: View {
                 }.padding(.horizontal,20).padding(.bottom,28).frame(maxWidth: 760).frame(maxWidth: .infinity)
             }
         }.workspacePageNavigation(title: "设置",palette: palette,close: embedded ? nil : { dismiss() }).buttonStyle(WorkspacePress()).foregroundStyle(palette.ink)
-        .background(ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea())
+        .workspaceWallpaperSurface()
         .onChange(of: model.inputPreferences) { _,_ in Task { await model.saveInputPreferences() } }
         .sheet(isPresented: $regex) { RegexRulesView(title: "全局正则",rules: $model.regexRules) { await model.saveRegexRules() } }
         .sheet(isPresented: $mainAgent) { WorkspaceOwnerPicker(model: model,mainOnly: true,selectAgent: { agent in Task { await model.setMainAgent(agent.id) } }) }
@@ -167,7 +167,7 @@ private struct RenderingSettings: View {
                     toggle("气泡动画","消息出现与生成时的轻动效",$model.renderOptions.motion)
                 }.workspaceGlass(palette).disabled(!model.renderOptions.enabled)
             }.padding(20).frame(maxWidth: 760).frame(maxWidth: .infinity)
-        }.navigationTitle("高级渲染").background(ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea()).tint(palette.accent)
+        }.navigationTitle("高级渲染").workspaceWallpaperSurface().tint(palette.accent)
         .onChange(of: model.renderOptions) { _,_ in Task { await model.saveRenderOptions() } }
         #if os(macOS)
         .onChange(of: model.outputPreferences) { _,_ in Task { await model.saveOutputPreferences() } }

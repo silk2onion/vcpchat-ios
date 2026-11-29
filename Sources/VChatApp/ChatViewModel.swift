@@ -543,7 +543,10 @@ struct TopicDraft: Codable, Sendable {
         do {
             rooms[topic.id]?.cancellation = .stopped
             if let room = rooms[topic.id] { await stopGeneration(in: room) }; await rooms[topic.id]?.generation?.value; rooms[topic.id]?.draftSave?.cancel()
-            try await store?.removeTopic(topic.id); rooms.removeValue(forKey: topic.id); topics.removeAll { $0.id == topic.id }; lastMessageTimes[topic.id] = nil
+            let removal=services.fileNode.removal(topic:topic,agent:agents.first{$0.id==topic.ownerId})
+            try await store?.removeTopic(topic.id,shared:removal)
+            if let removal { await fileNode.sendRemoval(removal) }
+            rooms.removeValue(forKey: topic.id); topics.removeAll { $0.id == topic.id }; lastMessageTimes[topic.id] = nil
             if activeTopicID == topic.id {
                 if let next = recentTopics(topics).first { await openTopic(next) }
                 else if let agent = mainAgent { await createTopic(ownerID: agent.id) }

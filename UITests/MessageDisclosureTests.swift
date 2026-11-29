@@ -489,3 +489,23 @@ final class MessageDisclosureTests: XCTestCase {
         XCTAssertTrue(bar.buttons["历史话题"].firstMatch.isHittable)
     }
 }
+
+extension MessageDisclosureTests {
+    @MainActor func testWallpaperAcrossTabsAndSettings() throws {
+        let app=XCUIApplication();app.launch()
+        let chats=app.buttons["会话"].firstMatch
+        XCTAssertTrue(chats.waitForExistence(timeout:12))
+        for title in ["通讯录","发现","我","会话","我"] {
+            let button=app.buttons[title].firstMatch;XCTAssertTrue(button.exists);button.tap()
+        }
+        let settings=app.buttons.containing(NSPredicate(format:"label BEGINSWITH %@", "设置,")).firstMatch
+        let settingsRow=settings.exists ? settings : app.buttons.containing(NSPredicate(format:"label CONTAINS %@", "连接、外观与使用习惯")).firstMatch
+        XCTAssertTrue(settingsRow.exists);settingsRow.tap()
+        let back=app.navigationBars.buttons.element(boundBy:0)
+        XCTAssertTrue(back.waitForExistence(timeout:4));back.tap();XCTAssertTrue(settingsRow.waitForExistence(timeout:4))
+        app.buttons["编辑我的头像"].tap()
+        let cancel=app.buttons["取消"];XCTAssertTrue(cancel.waitForExistence(timeout:4))
+        let shot=XCTAttachment(screenshot:app.screenshot());shot.name="Wallpaper in presented sheet";shot.lifetime = .keepAlways;add(shot)
+        cancel.tap();XCTAssertTrue(settingsRow.waitForExistence(timeout:4))
+    }
+}

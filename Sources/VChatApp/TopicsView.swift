@@ -111,7 +111,7 @@ struct TopicActions<Content: View>: View {
         .confirmationDialog("删除这段对话及其消息？", isPresented: $deleting, titleVisibility: .visible) {
             Button("删除对话", role: .destructive) { Task { await model.removeTopic(topic) } }.disabled(model.synchronizing)
             Button("取消", role: .cancel) {}
-        } message: { Text("这会删除本机的对话和消息，无法撤销。") }
+        } message: { Text(model.services.fileNode.removal(topic:topic,agent:model.agents.first{$0.id==topic.ownerId}) == nil ? "这会删除本机的对话和消息，无法撤销。" : "这会删除对话及消息。如果是共享话题，其他已连接的设备也会删除；离线设备将在重连后删除。") }
     }
     @ViewBuilder private var menuItems: some View {
         if let togglePin {

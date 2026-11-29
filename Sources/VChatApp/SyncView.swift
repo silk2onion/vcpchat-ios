@@ -39,7 +39,7 @@ struct SyncView: View {
                     ForEach(matching) { point in HStack { VStack(alignment: .leading,spacing: 4) { Text(Date(timeIntervalSince1970: point.at),format: .dateTime.month().day().hour().minute().second()); Text("同步前 \(point.beforeTopics) 个话题 · 同步后 \(point.afterTopics) 个话题").font(.caption).foregroundStyle(palette.muted) }; Spacer(); Button("恢复此前状态") { restoring = point }.disabled(model.synchronizing) } }
                 }.padding(18).workspaceGlass(palette)
             }.padding(20).frame(maxWidth: 760).frame(maxWidth: .infinity)
-        }.buttonStyle(WorkspacePress()).navigationTitle("桌面同步").background(ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea())
+        }.buttonStyle(WorkspacePress()).navigationTitle("桌面同步").workspaceWallpaperSurface()
             .task { await refresh() }
             .onDisappear { task?.cancel() }
             .onChange(of: phase) { _,p in if p == .background { task?.cancel() } }

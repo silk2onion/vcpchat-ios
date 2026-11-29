@@ -68,7 +68,7 @@ struct ConnectionView: View {
             }.scrollDismissesKeyboard(.interactively)
             Button(model.savingConnection ? "保存中…" : "保存连接") { Task { if await model.saveConnection() { dismiss() } } }.workspaceAction(palette,primary: true).disabled(model.savingConnection).padding(.horizontal,20).padding(.vertical,12).background(palette.glass)
         }.buttonStyle(WorkspacePress()).workspacePageNavigation(title: focusLogs ? "日志通道" : "服务器与模型",palette: palette,note: "本机保存",close: embedded ? nil : { dismiss() }).foregroundStyle(palette.ink).tint(palette.accent)
-        .background(ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea())
+        .workspaceWallpaperSurface()
         .onChange(of: model.configuration.server) { _,_ in Task { await model.loadCatalog() } }
         .fileImporter(isPresented: $importing,allowedContentTypes: [.json]) { result in if case .success(let url) = result { Task { await model.importConnection(from: url) } } }
     }

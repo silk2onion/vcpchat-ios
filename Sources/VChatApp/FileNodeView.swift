@@ -11,6 +11,7 @@ import VChatCore
         do { let updates = try await node.start(settings,key: key); task = Task { for await value in updates { if Task.isCancelled { return }; status = value } } }
         catch { active = false; status = error.localizedDescription }
     }
+    func sendRemoval(_ r: SharedRemoval) async { await node?.sendRemoval(r) }
     func pause() async { await node?.stop(); task?.cancel(); task = nil; if active { status = "后台暂停" } }
     func stop() async { active = false; await node?.stop(); task?.cancel(); task = nil; status = "未连接" }
 }

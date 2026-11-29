@@ -33,7 +33,7 @@ struct DiscoverView: View {
                         }.workspaceGlass(palette)
                     }.padding(.horizontal,20).padding(.bottom,28).frame(maxWidth: 760).frame(maxWidth: .infinity)
                 }
-            }.buttonStyle(WorkspacePress()).workspaceRootNavigation().background(ThemeWallpaper(model.appearance,animations: model.renderOptions.motion).ignoresSafeArea())
+            }.buttonStyle(WorkspacePress()).workspaceRootNavigation().workspaceWallpaperSurface()
         }
     }
     private func row(_ title: String,icon: String,color: Color,subtitle: String,section: Int,filter: ActivityKind = .all) -> some View { Button { activity(section,filter) } label: { WorkspaceMenuRow(title: title,icon: icon,color: color,subtitle: subtitle) } }
