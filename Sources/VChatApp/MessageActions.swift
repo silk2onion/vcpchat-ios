@@ -23,7 +23,7 @@ struct MessageActions<Content: View>: View {
     @State private var showingActions = false
     @State private var displayed: String?
     private var idle: Bool { model.rooms[message.topicID]?.busy != true }
-    private var canModify: Bool { idle && !model.synchronizing }
+    private var canModify: Bool { idle && !model.synchronizing && !model.isSharedPreview(message) }
     private var last: Bool { model.rooms[message.topicID]?.messages.last?.id == message.id }
     private var streaming: Bool { ["connecting", "streaming"].contains(message.status) }
     var body: some View {

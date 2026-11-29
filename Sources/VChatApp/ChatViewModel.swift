@@ -92,6 +92,47 @@ struct TopicDraft: Codable, Sendable {
 @MainActor @Observable final class ChatViewModel {
     var agents: [VCPAgent] = []
     var groups: [VCPGroup] = []
+    // Remote previews never enter the prompt, database, export, or local generation queue.
+    private var sharedReplies: [String: [MessageViewModel]] = [:]
+    @ObservationIgnored private var replyOffsets: [String:Int] = [:]
+    func isSharedPreview(_ message: MessageViewModel) -> Bool { sharedReplies[message.topicID]?.contains { $0 === message } == true }
+    var transcript: [MessageViewModel] {
+        guard let topic = activeTopic, topic.ownerType == "agent", let rows = sharedReplies[topic.id] else { return messages }
+        let previews = rows.filter { $0.agentID == topic.ownerId }
+        return messages.filter { m in !previews.contains { $0.id == m.id } } + previews
+    }
+    func applySharedReply(_ update: SharedReplyUpdate) -> Bool {
+        switch update {
+        case .reset: sharedReplies.removeAll(); replyOffsets.removeAll()
+        case let .end(id,topic):
+            sharedReplies[topic]?.removeAll { $0.id == id }
+            if sharedReplies[topic]?.isEmpty == true { sharedReplies[topic] = nil }
+            replyOffsets[id] = nil
+        case let .append(id,topic,agent,offset,text):
+            let row: MessageViewModel
+            if offset == 0 {
+                row = MessageViewModel(.init(id:id,topicID:topic,agentID:agent.id,authorName:agent.name,role:"assistant",content:"",status:"streaming"))
+                sharedReplies[topic,default:[]].removeAll { $0.id == id }
+                sharedReplies[topic,default:[]].append(row)
+            } else {
+                guard let existing = sharedReplies[topic]?.first(where:{ $0.id == id && $0.agentID == agent.id }),
+                      replyOffsets[id] == offset else { return false }
+                row = existing
+            }
+            row.text.append(text); replyOffsets[id] = offset + text.utf16.count
+            rooms[topic]?.frames += 1
+        }
+        return true
+    }
+    var sharedAlerts: [(topic:String,title:String,body:String)] = []
+    func addSharedAlert(_ topic:String,_ title:String,_ body:String){sharedAlerts.append((topic,title,body))}
+    func openSharedAlert(_ id:String) {
+        #if os(iOS)
+        requestedReplyTopic=id
+        #else
+        if let topic=topics.first(where:{$0.id==id}) { Task { await openTopic(topic) } }
+        #endif
+    }
     var topics: [ChatTopic] = []
     var lastMessageTimes: [String: Double] = [:]
     var topicOrdering: TopicOrdering = {
@@ -238,6 +279,17 @@ struct TopicDraft: Codable, Sendable {
                 if groupFixture { groups = [group] }
                 topics = [topic]
                 apiKey = "fixture"; configuration = .init(server:endpoint,model:testID?.uuidString ?? "fixture")
+                if let testID, let nodeKey = ProcessInfo.processInfo.environment["VCHAT_TEST_SHARED_NODE_KEY"], !nodeKey.isEmpty {
+                    let peer = VCPAgent(id:"mobile-lab-agent",name:"ContactLab")
+                    try await database.put(peer,kind:"agent",id:peer.id)
+                    agents.append(peer)
+                    connectedFolders = ConnectedFolders(storage:root.appendingPathComponent("folders"))
+                    services.fileNode.server = endpoint; services.fileNode.enabled = true
+                    services.fileNode.deviceID = testID.uuidString
+                    services.fileNode.topicTools.sponsor = true; services.fileNode.topicTools.writableAgents = [peer.id]
+                    serviceSecrets[.fileNodeKey] = nodeKey
+                    await connectMobileTools(persist:false)
+                }
                 if let sample = ProcessInfo.processInfo.environment["VCHAT_TEST_DISCLOSURE_MESSAGE"] {
                     try await database.save(StoredMessage(topicID: topic.id, agentID: agent.id, authorName: agent.name, role: "assistant", content: sample))
                 }
@@ -609,9 +661,12 @@ struct TopicDraft: Codable, Sendable {
                 let builder = ConversationBuilder()
                 for agent in speakers {
                     guard !room.cancelled else { break }
-                    let request = try await builder.request(configuration: config, apiKey: key, profile: profile, agent: agent, group: group, messages: room.messages.map(\.record), rules: rules, output: replies.legacy, location: locationContext?.settings == locationSettings && locationSettings.shares(with: agent.id,preference: locationPreference) ? locationContext : nil, locationPolicy: locationSettings.shares(with: agent.id) ? LocationRequestContext.policy(settings: locationSettings,agentID: agent.id) : nil, advancedReplies: replies.advanced, currentUserMessageID: user.id)
+                    var request = try await builder.request(configuration: config, apiKey: key, profile: profile, agent: agent, group: group, messages: room.messages.map(\.record), rules: rules, output: replies.legacy, location: locationContext?.settings == locationSettings && locationSettings.shares(with: agent.id,preference: locationPreference) ? locationContext : nil, locationPolicy: locationSettings.shares(with: agent.id) ? LocationRequestContext.policy(settings: locationSettings,agentID: agent.id) : nil, advancedReplies: replies.advanced, currentUserMessageID: user.id)
+                    request.contactActivity = services.fileNode.contactActivity(for: config, eventID: user.id)
+                    if group == nil { request.contactActivity?.conversation = .init(maid:agent.name,topic:room.id,title:topic.title,text:user.content) }
                     guard !room.cancelled else { break }
                     let assistant = MessageViewModel(StoredMessage(topicID: room.id, agentID: agent.id, authorName: agent.name, role: "assistant", content: "", status: "connecting"))
+                    request.contactActivity?.conversation?.replyId = assistant.id
                     currentReply = assistant; room.messages.append(assistant); try await store.save(assistant.record)
                     noteSavedUtterance(assistant.record)
                     try await receive(request, into: assistant, room: room, store: store, acceptedUser: accepted ? nil : user.id)

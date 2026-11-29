@@ -69,7 +69,20 @@ public struct ChatTurn: Codable, Sendable, Equatable {
         else { let value = try c.decode([APIContentPart].self, forKey: .content); parts = value; content = value.compactMap(\.text).joined(separator: "\n\n") }
     }
 }
+public struct ContactActivity: Encodable, Sendable {
+    public struct Conversation: Encodable, Sendable {
+        public var replyId: String?
+        public let maid,topic,title,text: String
+        public init(maid:String,topic:String,title:String,text:String){self.maid=maid;self.topic=topic;self.title=title;self.text=text}
+    }
+    public var conversation: Conversation?
+    public let kind = "human_send"
+    public let deviceId: String, eventId: String
+    public init(deviceId: String, eventId: String) { self.deviceId = deviceId; self.eventId = eventId }
+    private enum CodingKeys: String, CodingKey { case kind, deviceId, eventId, conversation }
+}
 public struct ChatRequest: Sendable {
+    public var contactActivity: ContactActivity?
     public let configuration: ConnectionConfiguration
     public let apiKey: String
     public let messages: [ChatTurn]

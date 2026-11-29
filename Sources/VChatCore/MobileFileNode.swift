@@ -16,6 +16,16 @@ public struct FileNodeSettings: Codable, Sendable, Equatable {
         topicTools = try c.decodeIfPresent(TopicToolPolicy.self,forKey: .topicTools) ?? TopicToolPolicy()
     }
 }
+extension FileNodeSettings {
+    public func contactActivity(for config: ConnectionConfiguration, eventID: String) -> ContactActivity? {
+        guard enabled, let node = try? MobileFileTool.endpoint(server: server, key: "origin-check"),
+              let api = try? config.chatEndpoint(), let host = node.host?.lowercased(),
+              host == api.host?.lowercased(), (node.scheme == "wss") == (api.scheme == "https"),
+              (node.port ?? (node.scheme == "wss" ? 443 : 80)) == (api.port ?? (api.scheme == "https" ? 443 : 80))
+        else { return nil }
+        return ContactActivity(deviceId: deviceID, eventId: eventID)
+    }
+}
 public enum MobileFileTool {
     public static let commands = ["ListAllowedDirectories","ListDirectory","FileInfo","ReadFile","WriteFile","AppendFile","EditFile","CopyFile","MoveFile","RenameFile","DeleteFile","CreateDirectory"]
     public static func manifest(deviceID: String) throws -> JSONValue {
@@ -39,19 +49,29 @@ public enum MobileFileTool {
         return .object(["status": .string("success"),"result": .object(["details": value,"content": .array([.object(["type": .string("text"),"text": .string(value["text"].text.isEmpty ? value.pretty : value["text"].text)])])])])
     }
 }
+/// Frame offsets on the shared VCP wire are JavaScript UTF-16 code units.
+public enum SharedReplyUpdate: Sendable {
+    case append(id:String, topic:String, agent:VCPAgent, offset:Int, text:String)
+    case end(id:String, topic:String)
+    case reset
+}
 public actor MobileFileNode {
     private let folders: ConnectedFolders
     private let store: ChatStore?
     private let rerank: RecallRerankSettings
     private let rerankKey: String
+    private let sharedNotice: (@Sendable (String,String,String) async -> Void)?
     private let topicChanged: (@Sendable (String) async -> Void)?
+    private let sharedReply: (@Sendable (SharedReplyUpdate) async -> Bool)?
     private let socket = JSONSocket()
     private var task: Task<Void,Never>?
     private var timeout: Task<Void,Never>?
     private var generation: UUID?
     private var continuation: AsyncStream<String>.Continuation?
     private var acknowledged = false
-    public init(folders: ConnectedFolders, store: ChatStore? = nil, rerank: RecallRerankSettings = .init(), rerankKey: String = "", topicChanged: (@Sendable (String) async -> Void)? = nil) {
+    public init(folders: ConnectedFolders, store: ChatStore? = nil, rerank: RecallRerankSettings = .init(), rerankKey: String = "", topicChanged: (@Sendable (String) async -> Void)? = nil,sharedNotice: (@Sendable (String,String,String) async -> Void)? = nil, sharedReply: (@Sendable (SharedReplyUpdate) async -> Bool)? = nil) {
+        self.sharedReply = sharedReply
+        self.sharedNotice=sharedNotice
         self.folders = folders; self.store = store; self.rerank = rerank; self.rerankKey = rerankKey; self.topicChanged = topicChanged
     }
     public func start(_ settings: FileNodeSettings,key: String) async throws -> AsyncStream<String> {
@@ -65,12 +85,31 @@ public actor MobileFileNode {
                 c.yield("正在鉴权"); acknowledged = false
                 let stream = await socket.connect(url)
                 timeout = Task { do { try await Task.sleep(for: .seconds(10)) } catch { return }; if generation == id && !acknowledged { await socket.close() } }
+                var sharedAgents: [String: VCPAgent] = [:]
                 do { for try await message in stream {
                     guard generation == id, !Task.isCancelled else { return }
                     if message["type"].text == "connection_ack" {
                         timeout?.cancel(); acknowledged = true
-                        try await socket.send(.object(["type": .string("register_tools"),"data": .object(["serverName": .string(settings.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "VCPChat Mobile" : settings.name),"tools": .array(tools)])]))
+                        try await socket.send(.object(["type": .string("register_tools"),"data": .object(["serverName": .string(settings.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "VCPChat Mobile" : settings.name),"capabilities": .object(["contactDeviceId": .string(settings.deviceID),"sharedTopics": .number(1),"sharedStreams": .number(sharedReply != nil && settings.topicTools.sponsor ? 1 : 0)]), "tools": .array(tools)])]))
                         c.yield("已连接"); continue
+                    }
+                    if acknowledged, message["type"].text == "shared_stream", settings.topicTools.sponsor, let sharedReply {
+                        let f = message["data"], scope = f["scope"], maid = scope["itemId"].text
+                        let tid = scope["topicId"].text, mid = f["id"].text
+                        guard scope["itemType"].text == "agent", !maid.isEmpty, !tid.isEmpty, !mid.isEmpty else { continue }
+                        if f["kind"].text == "streamEnd" {
+                            _ = await sharedReply(.end(id:mid,topic:tid))
+                        } else if f["kind"].text == "stream", case .string(let body) = f["body"],
+                                  let n = f["offset"].number, let offset = Int(exactly:n), offset >= 0 {
+                            if sharedAgents[maid] == nil {
+                                sharedAgents[maid] = try? await store?.topicAgent(.object(["maid":.string(maid)]),policy:settings.topicTools,writing:true)
+                            }
+                            guard let agent = sharedAgents[maid], generation == id else { continue }
+                            if !(await sharedReply(.append(id:mid,topic:tid,agent:agent,offset:offset,text:body))) {
+                                try await socket.send(.object(["type":.string("shared_stream_subscribe")]))
+                            }
+                        }
+                        continue
                     }
                     guard acknowledged,message["type"].text == "execute_tool" else { continue }
                     let data = message["data"], requestID = data["requestId"].text
@@ -81,7 +120,7 @@ public actor MobileFileNode {
                         else {
                             let reply = try await executeTopic(tool: data["toolName"].text,args: data["toolArgs"],requestID: requestID,policy: settings.topicTools)
                             answer["result"] = .object(["status": .string("success"),"result": .object(["details": reply.value,"content": .array([.object(["type": .string("text"),"text": .string(reply.value.pretty)])])])])
-                            if let topicID = reply.changedTopicID { await topicChanged?(topicID) }
+                            if reply.value["show_notice"].bool == true { let a=data["toolArgs"]; await sharedNotice?(a["topic_id"].text,a["topic_name"].text,a["message"].text) }; if let topicID = reply.changedTopicID { await topicChanged?(topicID) }
                         }
                         answer["status"] = .string("success")
                     }
@@ -90,6 +129,7 @@ public actor MobileFileNode {
                     try await socket.send(.object(["type": .string("tool_result"),"data": .object(answer)]))
                 } } catch { if Task.isCancelled || generation != id { return } }
                 timeout?.cancel(); await socket.close(); guard generation == id,!Task.isCancelled else { return }
+                _ = await sharedReply?(.reset)
                 c.yield("已断开，3 秒后重连"); do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
         }
@@ -121,9 +161,9 @@ public actor MobileFileNode {
             guard policy.memo else { throw ClientError.server("TopicMemo未启用") }; if command.isEmpty { command = "ListTopics" }
             guard MobileTopicTool.memoCommands.contains(command) else { throw ClientError.server("TopicMemo只支持只读查询") }
         } else {
-            guard policy.sponsor,MobileTopicTool.sponsorCommands.contains(command) else { throw ClientError.server("TopicSponsor指令未启用或不支持") }
+            guard policy.sponsor,(MobileTopicTool.sponsorCommands.contains(command) || ["DescribeSharedTopic","ApplySharedMessage","NotifySharedTopic"].contains(command)) else { throw ClientError.server("TopicSponsor指令未启用或不支持") }
         }
         return try await store.executeTopicTool(command,arguments: args,requestID: requestID,policy: policy)
     }
-    public func stop() async { generation = nil; task?.cancel(); task = nil; timeout?.cancel(); timeout = nil; await socket.close(); continuation?.yield("未连接"); continuation?.finish(); continuation = nil }
+    public func stop() async { generation = nil; _ = await sharedReply?(.reset); task?.cancel(); task = nil; timeout?.cancel(); timeout = nil; await socket.close(); continuation?.yield("未连接"); continuation?.finish(); continuation = nil }
 }

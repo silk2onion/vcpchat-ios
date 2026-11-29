@@ -34,6 +34,12 @@ import UIKit
     var body: some Scene {
         WindowGroup {
             WorkspaceView(model: model)
+                .overlay(alignment:.top){ if let alert=model.sharedAlerts.first {
+                    HStack { Button { model.openSharedAlert(alert.topic);model.sharedAlerts.removeFirst() } label:{
+                        VStack(alignment:.leading){Text(alert.title).bold();Text(alert.body).lineLimit(2)}
+                    }; Spacer(); Button("关闭"){model.sharedAlerts.removeFirst()} }
+                    .padding().background(.regularMaterial,in:RoundedRectangle(cornerRadius:14)).padding()
+                } }
                 .environment(\.workspaceAppearance, model.appearance)
                 .environment(\.workspaceMotion, model.renderOptions.motion)
                 #if os(iOS)

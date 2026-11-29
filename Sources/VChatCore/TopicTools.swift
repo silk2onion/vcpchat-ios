@@ -148,7 +148,40 @@ extension ChatStore {
     }
     public func executeTopicTool(_ command: String, arguments args: JSONValue, requestID: String, policy: TopicToolPolicy) async throws -> TopicToolReply {
         let writing = ["CreateTopic","ReplyToTopic"].contains(command)
-        let agent = try await topicAgent(args,policy: policy,writing: writing)
+        if ["DescribeSharedTopic","ApplySharedMessage","NotifySharedTopic"].contains(command) {
+            let agent = try await topicAgent(args,policy:policy,writing:true)
+            let tid=args["topic_id"].text, mid=args["message_id"].text
+            guard policy.sponsor,!tid.isEmpty else {throw ClientError.server("共享话题未授权")}
+            return try await pool.write { db in
+                let old=try Self.toolRecord(ChatTopic.self,db,kind:"topic",id:tid)
+                guard old == nil || (old?.ownerType=="agent" && old?.ownerId==agent.id) else {throw ClientError.server("话题与 Agent 不匹配")}
+                if command=="DescribeSharedTopic"{return TopicToolReply(value:.object(["topic_id":old.map{.string($0.id)} ?? .null,"topic_name":old.map{.string($0.title)} ?? .null]),changedTopicID:nil)}
+                guard !mid.isEmpty else {throw ClientError.server("缺少消息 ID")}
+                if command=="NotifySharedTopic"{
+                    guard old != nil else {throw ClientError.server("话题不存在")}
+                    let seen=try Self.toolRecord(Bool.self,db,kind:"shared-alert",id:mid) ?? false
+                    let show = !seen && args["receipt_only"].bool != true
+                    if show {try Self.toolPut(true,db,kind:"shared-alert",id:mid)}
+                    return TopicToolReply(value:.object(["delivery_id":args["delivery_id"],"notified":.bool(seen || show),"show_notice":.bool(show)]),changedTopicID:nil)
+                }
+                let role=args["role"].text
+                guard ["user","assistant"].contains(role) else {throw ClientError.server("无效角色")}
+                if old == nil {var t=ChatTopic(id:tid,ownerType:"agent",ownerId:agent.id,title:args["topic_name"].text);t.unread=true;try Self.toolPut(t,db,kind:"topic",id:tid)}
+                if try StoredMessage.fetchOne(db,key:mid) == nil {
+                    let when:Double;if case let .number(ms)=args["created_at"] {when=ms/1000} else {when=Date().timeIntervalSince1970}
+                    try StoredMessage(id:mid,topicID:tid,agentID:agent.id,authorName:role=="user" ? "用户" : agent.name,role:role,content:args["message"].text,createdAt:when).insert(db)
+                }
+                return TopicToolReply(value:.object(["topic_id":.string(tid),"message_id":.string(mid)]),changedTopicID:tid)
+            }
+        }
+        let agent: VCPAgent
+        do { agent = try await topicAgent(args,policy: policy,writing: writing) }
+        catch {
+            if command == "CreateTopic", !args["contact_delivery_id"].text.isEmpty {
+                return TopicToolReply(value:.object(["contact_delivery_id":args["contact_delivery_id"],"contact_unavailable":.bool(true)]),changedTopicID:nil)
+            }
+            throw error
+        }
         let offset = try MobileTopicTool.integer(args["offset"],default: 0,range: 0...10_000_000)
         let limit = try MobileTopicTool.integer(args["limit"],default: 40,range: 1...100)
         if command == "OutlineTopic" || command == "SearchTopic" {
@@ -161,6 +194,8 @@ extension ChatStore {
                 return TopicToolReply(value: try Self.topicIndex(db,topic: topic,search: command == "SearchTopic",args: args),changedTopicID: nil)
             }
         }
+        let contactID = command == "CreateTopic" ? args["contact_delivery_id"].text : ""
+        let receiptID = contactID.isEmpty ? requestID : "contact:" + contactID
         return try await pool.write { db in
             guard try Self.toolRecord(VCPAgent.self,db,kind: "agent",id: agent.id) != nil else { throw ClientError.server("Agent已移除") }
             let topics = try Data.fetchAll(db,sql: "SELECT payload FROM library WHERE kind='topic'").map { try JSONDecoder().decode(ChatTopic.self,from: $0) }.filter { $0.ownerType == "agent" && $0.ownerId == agent.id }.sorted { $0.updatedAt > $1.updatedAt }
@@ -196,10 +231,17 @@ extension ChatStore {
             }
             if writing {
                 guard !requestID.isEmpty, requestID.count <= 160 else { throw ClientError.server("缺少有效requestId") }
-                if let receipt = try Self.toolRecord(TopicToolReceipt.self,db,kind: "topic-tool-receipt",id: requestID) {
+                if let receipt = try Self.toolRecord(TopicToolReceipt.self,db,kind: "topic-tool-receipt",id: receiptID) {
+                    if !contactID.isEmpty && args["contact_receipt_only"].bool == true {
+                        guard receipt.agentID == agent.id else { throw ClientError.server("回执不属于该 Agent") }
+                        return TopicToolReply(value: receipt.value, changedTopicID: nil)
+                    }
                     guard receipt.arguments == args,receipt.agentID == agent.id else { throw ClientError.server("requestId已用于其他操作") }
                     guard topics.contains(where: { $0.id == receipt.topicID }) else { throw ClientError.server("此请求已处理，但话题已移除，不会恢复") }
                     return TopicToolReply(value: receipt.value,changedTopicID: receipt.topicID)
+                }
+                if !contactID.isEmpty && args["contact_receipt_only"].bool == true {
+                    return TopicToolReply(value: .object(["contact_delivery_id":.string(contactID),"topic_id":.null]), changedTopicID: nil)
                 }
                 let body = try MobileTopicTool.text(args[command == "CreateTopic" ? "initial_message" : "message"])
                 let now = Date().timeIntervalSince1970
@@ -223,8 +265,8 @@ extension ChatStore {
                 topic.locked = s.locked; topic.unread = s.unread; topic.creator = s.creator
                 let message = StoredMessage(topicID: topic.id,agentID: agent.id,authorName: sender,role: "assistant",content: body,createdAt: now)
                 try Self.toolPut(topic,db,kind: "topic",id: topic.id); try Self.toolPut(s,db,kind: "topic-tool-state",id: topic.id); try message.insert(db)
-                let value = JSONValue.object(["status": .string("success"),"topic_id": .string(topic.id),"topic_name": .string(topic.title),"agent_id": .string(agent.id),"message_id": .string(message.id),"unread": .bool(true)])
-                try Self.toolPut(TopicToolReceipt(arguments: args,agentID: agent.id,value: value,topicID: topic.id),db,kind: "topic-tool-receipt",id: requestID)
+                let value = JSONValue.object((contactID.isEmpty ? [:] : ["contact_delivery_id": .string(contactID)]).merging(["status": .string("success"),"topic_id": .string(topic.id),"topic_name": .string(topic.title),"agent_id": .string(agent.id),"message_id": .string(message.id),"unread": .bool(true)]) { a,_ in a })
+                try Self.toolPut(TopicToolReceipt(arguments: args,agentID: agent.id,value: value,topicID: topic.id),db,kind: "topic-tool-receipt",id: receiptID)
                 return TopicToolReply(value: value,changedTopicID: topic.id)
             }
             let value: JSONValue

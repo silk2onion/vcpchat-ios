@@ -11,10 +11,12 @@ extension ChatRequest {
         call.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         call.setValue("application/json", forHTTPHeaderField: "Content-Type")
         call.setValue(streaming ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
+        struct Extensions: Encodable { let contactActivity: ContactActivity }
         struct Body: Encodable {
+            let vcpchatExtensions: Extensions?
             let model: String, messages: [ChatTurn], temperature: Double?, contextTokenLimit: Int?, max_tokens: Int?, stream: Bool
         }
-        call.httpBody = try JSONEncoder().encode(Body(model: configuration.model, messages: messages,
+        call.httpBody = try JSONEncoder().encode(Body(vcpchatExtensions: contactActivity.map { Extensions(contactActivity: $0) }, model: configuration.model, messages: messages,
             temperature: temperature, contextTokenLimit: configuration.endpointMode == .vcpTools ? contextTokenLimit : nil,
             max_tokens: maxOutputTokens, stream: streaming))
         return call

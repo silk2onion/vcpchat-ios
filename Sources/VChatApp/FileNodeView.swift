@@ -6,8 +6,8 @@ import VChatCore
     var active = false
     @ObservationIgnored private var node: MobileFileNode?
     @ObservationIgnored private var task: Task<Void,Never>?
-    func start(settings: FileNodeSettings,key: String,folders: ConnectedFolders,store: ChatStore? = nil,rerank: RecallRerankSettings = .init(),rerankKey: String = "",topicChanged: (@Sendable (String) async -> Void)? = nil) async {
-        await stop(); active = true; let node = MobileFileNode(folders: folders,store: store,rerank: rerank,rerankKey: rerankKey,topicChanged: topicChanged); self.node = node
+    func start(settings: FileNodeSettings,key: String,folders: ConnectedFolders,store: ChatStore? = nil,rerank: RecallRerankSettings = .init(),rerankKey: String = "",topicChanged: (@Sendable (String) async -> Void)? = nil,sharedNotice: (@Sendable (String,String,String) async -> Void)? = nil,sharedReply: (@Sendable (SharedReplyUpdate) async -> Bool)? = nil) async {
+        await stop(); active = true; let node = MobileFileNode(folders: folders,store: store,rerank: rerank,rerankKey: rerankKey,topicChanged: topicChanged,sharedNotice: sharedNotice,sharedReply:sharedReply); self.node = node
         do { let updates = try await node.start(settings,key: key); task = Task { for await value in updates { if Task.isCancelled { return }; status = value } } }
         catch { active = false; status = error.localizedDescription }
     }
@@ -119,7 +119,7 @@ extension ChatViewModel {
             guard await saveServices() else { services.fileNode.enabled = previous; return }
         }
         guard !backgrounded else { fileNode.status = "后台暂停"; return }
-        await fileNode.start(settings: services.fileNode,key: serviceSecrets[.fileNodeKey] ?? "",folders: folders,store: store,rerank: services.recallRerank,rerankKey: serviceSecrets[.recallRerankKey] ?? "",topicChanged: { [weak self] id in await self?.reloadTopicTools(changedID: id) })
+        await fileNode.start(settings: services.fileNode,key: serviceSecrets[.fileNodeKey] ?? "",folders: folders,store: store,rerank: services.recallRerank,rerankKey: serviceSecrets[.recallRerankKey] ?? "",topicChanged: { [weak self] id in await self?.reloadTopicTools(changedID: id) },sharedNotice: { [weak self] id,title,body in await self?.addSharedAlert(id,title,body) },sharedReply: { [weak self] frame in await self?.applySharedReply(frame) ?? true })
     }
     func reloadTopicTools(changedID: String) async {
         do {

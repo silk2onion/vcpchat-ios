@@ -177,12 +177,12 @@ private struct ChatTimeline: View {
                     Group {
                         #if os(iOS)
                         List {
-                            if model.messages.isEmpty && !model.loading {
+                            if model.transcript.isEmpty && !model.loading {
                                 emptyState
                                     .listRowInsets(EdgeInsets(top: 22,leading: 20,bottom: 22,trailing: 20))
                                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
                             }
-                            ForEach(model.messages) { message in
+                            ForEach(model.transcript) { message in
                                 NativeMessageRow(message: message,model: model)
                                     .id(message.id)
                                     .listRowInsets(EdgeInsets(top: 12,leading: 20,bottom: 12,trailing: 20))
@@ -210,10 +210,10 @@ private struct ChatTimeline: View {
                         #else
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 24) {
-                                if model.messages.isEmpty && !model.loading {
+                                if model.transcript.isEmpty && !model.loading {
                                     emptyState
                                 }
-                                ForEach(model.messages) { message in NativeMessageRow(message: message, model: model).id(message.id) }
+                                ForEach(model.transcript) { message in NativeMessageRow(message: message, model: model).id(message.id) }
                                 Color.clear.frame(height: 1).id("latest")
                             }.padding(.horizontal, 20).padding(.vertical, 22)
                                 .background {
@@ -233,12 +233,12 @@ private struct ChatTimeline: View {
                     .coordinateSpace(name: "vcp-message-viewport")
                     .onGeometryChange(for: CGSize.self,of: { $0.size }) { viewport = CGRect(origin: .zero,size: $0) }
                     #if os(macOS)
-                    .defaultScrollAnchor(model.messages.isEmpty ? .top : (following.canScrollToLatest ? .bottom : nil))
+                    .defaultScrollAnchor(model.transcript.isEmpty ? .top : (following.canScrollToLatest ? .bottom : nil))
                     #endif
                     // Native list size changes and streaming frames share one coalesced
                     // request. Never reposition during a user drag or deceleration.
-                    .task(id: ScrollRequest(topicID: model.activeTopicID,messageCount: model.messages.count,frame: model.frames,layoutVersion: layoutVersion,following: following.canScrollToLatest)) {
-                        guard following.canScrollToLatest,!model.messages.isEmpty else { return }
+                    .task(id: ScrollRequest(topicID: model.activeTopicID,messageCount: model.transcript.count,frame: model.frames,layoutVersion: layoutVersion,following: following.canScrollToLatest)) {
+                        guard following.canScrollToLatest,!model.transcript.isEmpty else { return }
                         // Coalesce automatic requests outside the layout transaction.
                         await Task.yield()
                         guard !Task.isCancelled,following.canScrollToLatest,target == nil else { return }
@@ -265,12 +265,12 @@ private struct ChatTimeline: View {
                 }
             .environment(\.openSideQuestion, { message, text in
                 if following.canScrollToLatest {
-                    pausedAt = ScrollRequest(topicID: model.activeTopicID, messageCount: model.messages.count, frame: model.frames, layoutVersion: layoutVersion, following: true)
+                    pausedAt = ScrollRequest(topicID: model.activeTopicID, messageCount: model.transcript.count, frame: model.frames, layoutVersion: layoutVersion, following: true)
                 }
                 following.pause(); quote = Quote(message: message, text: text)
             })
             .sheet(item: $quote, onDismiss: {
-                if let pausedAt, pausedAt.topicID == model.activeTopicID, pausedAt.frame == model.frames, pausedAt.messageCount == model.messages.count { following.resume() }
+                if let pausedAt, pausedAt.topicID == model.activeTopicID, pausedAt.frame == model.frames, pausedAt.messageCount == model.transcript.count { following.resume() }
                 pausedAt = nil
             }) { item in SideQuestionView(model: model, source: item.message, quote: item.text) }
             .sheet(isPresented: $openSettings) { ConnectionView(model: model) }
