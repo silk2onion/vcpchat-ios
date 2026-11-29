@@ -236,6 +236,16 @@ enum IslandScripts {
     }
 }
 
+private struct MessageSendActionKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable (String) -> Void)? = nil
+}
+public extension EnvironmentValues {
+    var messageSendAction: (@MainActor @Sendable (String) -> Void)? {
+        get { self[MessageSendActionKey.self] }
+        set { self[MessageSendActionKey.self] = newValue }
+    }
+}
+
 private struct ViewportKey: EnvironmentKey { static let defaultValue: CGRect? = nil }
 extension EnvironmentValues { public var messageViewport: CGRect? { get { self[ViewportKey.self] } set { self[ViewportKey.self] = newValue } } }
 @MainActor @Observable private final class IslandPool {
@@ -289,6 +299,7 @@ extension EnvironmentValues { public var messageViewport: CGRect? { get { self[V
     var height: CGFloat = 180
     var failed = false
     var failureMessage = "气泡已暂停，重新进入可加载"
+    @ObservationIgnored var onSendAction: (@MainActor @Sendable (String) -> Void)?
     @ObservationIgnored private var document = ""
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var navigation: WKNavigation?
@@ -318,7 +329,7 @@ extension EnvironmentValues { public var messageViewport: CGRect? { get { self[V
         web.configuration.userContentController.removeAllScriptMessageHandlers()
         web.configuration.userContentController.removeAllUserScripts()
         web.configuration.userContentController.add(self,contentWorld: .defaultClient,name: "vcpHeight")
-        // The isolated host world exposes only measured height, never native commands.
+        web.configuration.userContentController.add(self,contentWorld: .defaultClient,name: "vcpAction")
         let epoch = generation.uuidString
         let script = "window.VCPBubbleEpoch='" + epoch + "';\n" + runtime + "\n;" + """
         (()=>{let previous=-1, painted=false, scheduled=false;const epoch='\(epoch)';
@@ -356,18 +367,28 @@ extension EnvironmentValues { public var messageViewport: CGRect? { get { self[V
     }
     func unmount() {
         generation = UUID(); updateTask?.cancel(); updateTask = nil; pending = nil; latest = nil; ready = false; navigation = nil
-        view = nil; document = ""; IslandPool.shared.release(id)
+        onSendAction = nil; view = nil; document = ""; IslandPool.shared.release(id)
     }
     func userContentController(_ userContentController: WKUserContentController,didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame,let payload = message.body as? [String:Any],payload["epoch"] as? String == generation.uuidString,let number = payload["height"] as? NSNumber else { return }
-        let value = number.doubleValue
-        guard value.isFinite, let web = view else { return }
-        height = max(44,value)
+        guard message.frameInfo.isMainFrame, let payload = message.body as? [String:Any],
+              payload["epoch"] as? String == generation.uuidString else { return }
+        switch message.name {
+        case "vcpAction":
+            guard payload["type"] as? String == "send", let text = payload["text"] as? String,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            onSendAction?(text)
+        case "vcpHeight":
+            guard let number = payload["height"] as? NSNumber else { return }
+            let value = number.doubleValue
+            guard value.isFinite, let web = view else { return }
+            height = max(44,value)
         #if os(iOS)
-        web.alpha = 1; web.accessibilityElementsHidden = false
+            web.alpha = 1; web.accessibilityElementsHidden = false
         #else
-        web.alphaValue = 1
+            web.alphaValue = 1
         #endif
+        default: break
+        }
     }
     func webView(_ webView: WKWebView,decidePolicyFor navigationAction: WKNavigationAction,decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
         decisionHandler(navigationAction.request.url?.absoluteString == "about:blank" && navigationAction.navigationType == .other ? .allow : .cancel)
@@ -383,6 +404,7 @@ extension EnvironmentValues { public var messageViewport: CGRect? { get { self[V
 
 struct HTMLIsland: View {
     @Environment(\.self) private var environment
+    @Environment(\.messageSendAction) private var sendAction
     @Environment(\.messageEmphasisColor) private var emphasisColor
     var source: String
     var options: RenderOptions
@@ -448,7 +470,11 @@ struct HTMLIsland: View {
         .onChange(of: streaming) { _, _ in refresh() }
         .onChange(of: IslandPool.shared.revision) { _, _ in if visible && controller.view == nil && !controller.failed { refresh() } }
     }
-    private func refresh() { if visible { controller.mount(document,source: source,streaming: streaming,media: options.media,stickers: stickers) } else { controller.unmount() } }
+    private func refresh() {
+        controller.onSendAction = sendAction
+        if visible { controller.mount(document,source: source,streaming: streaming,media: options.media,stickers: stickers) }
+        else { controller.unmount() }
+    }
 }
 // WebKit consumes SwiftUI ancestor gestures. Keep the recognizer native and
 // remove only this host's recognizer when the pooled view is released.

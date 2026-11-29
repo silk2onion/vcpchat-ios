@@ -15,6 +15,21 @@ final class ContactDeliveryTests: XCTestCase {
         XCTAssertEqual(try extensions(request)["contactActivity"]["deviceId"].text,"phone")
         XCTAssertNil(node.contactActivity(for: ConnectionConfiguration(server:"http://127.0.0.1:9192",model:"test"),eventID:"human-1"))
     }
+    @MainActor func testLastMomentLocationDoesNotReplaceDeviceActivity() async throws {
+        var node = FileNodeSettings()
+        node.enabled = true; node.server = "http://127.0.0.1:9191"; node.deviceID = "phone"
+        let endpoint = ConnectionConfiguration(server: node.server, model: "test")
+        var request = ChatRequest(configuration: endpoint, apiKey: "test", messages: [ChatTurn(role: "user", content: "hello")])
+        request.contactActivity = node.contactActivity(for: endpoint, eventID: "human-1")
+        for allowed in [true, false] {
+            let call = try await request.urlRequest(streaming: true, locationText: { allowed ? "fixture location" : nil })
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(call.httpBody)) as? [String: Any])
+            let ext = try XCTUnwrap(json["vcpchatExtensions"] as? [String: Any])
+            XCTAssertEqual((ext["contactActivity"] as? [String: Any])?["deviceId"] as? String, "phone")
+            let turns = try XCTUnwrap(json["messages"] as? [[String: Any]])
+            XCTAssertEqual(turns.compactMap { $0["content"] as? String }, allowed ? ["fixture location", "hello"] : ["hello"])
+        }
+    }
     func testCommittedReceiptAcrossRPCsAndPermissions() async throws {
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)

@@ -509,3 +509,54 @@ extension MessageDisclosureTests {
         cancel.tap();XCTAssertTrue(settingsRow.waitForExistence(timeout:4))
     }
 }
+
+extension MessageDisclosureTests {
+    @MainActor func testFoldACompletedToolTurnOnPhone() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["VCHAT_TEST_TOOL_MODE"] = "process"
+        app.launchEnvironment["VCHAT_TEST_DISCLOSURE_MESSAGE"] = """
+        <<<[TOOL_REQUEST]>>>
+        tool_name:「始」天气「末」
+        command:「始」查询「末」
+        <<<[END_TOOL_REQUEST]>>>
+        <<<[TOOL_REQUEST]>>>
+        tool_name:「始」时钟「末」
+        command:「始」查询「末」
+        <<<[END_TOOL_REQUEST]>>>
+        """
+        app.launch()
+        let turn = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "已处理 · 2 次工具调用")).firstMatch
+        XCTAssertTrue(turn.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertEqual(turn.value as? String, "已收起")
+        turn.tap()
+        XCTAssertEqual(turn.value as? String, "已展开")
+        let clock = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "时钟")).firstMatch
+        XCTAssertTrue(clock.isHittable)
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Expanded tool turn"; shot.lifetime = .keepAlways; add(shot)
+        turn.tap()
+        XCTAssertEqual(turn.value as? String, "已收起")
+        XCTAssertFalse(clock.exists)
+    }
+}
+
+extension MessageDisclosureTests {
+    @MainActor func testAppearanceOffersAllToolPresentationModes() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let me = app.buttons["我"].firstMatch
+        XCTAssertTrue(me.waitForExistence(timeout: 12)); me.tap()
+        app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "连接、外观与使用习惯")).firstMatch.tap()
+        let appearance = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "外观")).firstMatch
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5)); appearance.tap()
+        let mode = app.buttons["tool-presentation-mode"].firstMatch
+        XCTAssertTrue(mode.waitForExistence(timeout: 5), app.debugDescription); mode.tap()
+        for title in ["原有卡片", "紧凑单行", "分组折叠", "单行合并", "整轮折叠"] {
+            XCTAssertTrue(app.buttons[title].exists, title)
+        }
+        app.buttons["整轮折叠"].tap()
+        let policy = app.buttons["tool-default-expansion"].firstMatch
+        policy.tap(); app.buttons["全部收起"].tap()
+    }
+}

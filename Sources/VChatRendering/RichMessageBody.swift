@@ -109,6 +109,7 @@ public struct RichMessageBody: View {
     @State private var rendering = RenderState()
     @State private var visible = false
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.toolDisplay) private var toolDisplay
     @Environment(\.scenePhase) private var phase
     public init(_ source: String, options: RenderOptions = RenderOptions(), streaming: Bool = false, rules: [RegexRule] = [], role: String = "assistant", depth: Int = 0, expandsToFill: Bool = true, assistantSegments: [HostedSegment]? = nil) { self.assistantSegments = assistantSegments; self.source = source; self.options = options; self.streaming = streaming; self.rules = rules; self.role = role; self.depth = depth; self.expandsToFill = expandsToFill }
     public init(note source: String, options: RenderOptions = RenderOptions()) {
@@ -151,7 +152,7 @@ public struct RichMessageBody: View {
         Group {
             if plain { MessageProse(AttributedString(source)) }
             else if let blocks = rendering.hasRendered || !rendering.blocks.isEmpty ? rendering.blocks : RenderState.prepared(input) {
-                NativeBlocks(blocks: blocks, options: options, streaming: rendering.streaming).equatable()
+                NativeBlocks(blocks: blocks, options: options, streaming: rendering.streaming, display: toolDisplay).equatable()
             } else { Text("正在排版…").font(.caption).foregroundStyle(.secondary).frame(minHeight: 44) }
         }
         .frame(maxWidth: expandsToFill ? .infinity : nil, alignment: .leading)
@@ -201,9 +202,15 @@ private struct NativeBlocks: View, Equatable {
         if blocks.count == 1, case .buttonReceipt = blocks[0] { return nil }
         return .infinity
     }
+    var display: ToolDisplay
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in blockView(block) }
+            if display.mode == .legacy {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in blockView(block) }
+            } else {
+                ToolTimeline(items: ToolPresentation.project(blocks, display: display, streaming: streaming, media: options.media),
+                             display: display, options: options, streaming: streaming, blockView: blockView)
+            }
         }.frame(maxWidth: contentWidth, alignment: .leading)
     }
     @ViewBuilder func blockView(_ block: RenderBlock) -> some View {
@@ -215,9 +222,9 @@ private struct NativeBlocks: View, Equatable {
         case .literal(let text): MessageProse(AttributedString(text))
         case .paragraph(let runs): InlineBody(runs: runs,animations: options.motion)
         case .heading(let level, let text): InlineBody(runs: text,animations: options.motion, style: .heading(level)).font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
-        case .quote(let blocks): HStack(alignment: .top, spacing: 10) { RoundedRectangle(cornerRadius: 2).fill(.secondary.opacity(0.35)).frame(width: 3); NativeBlocks(blocks: blocks, options: options,streaming: streaming).foregroundStyle(.secondary) }.fixedSize(horizontal: false, vertical: true)
+        case .quote(let blocks): HStack(alignment: .top, spacing: 10) { RoundedRectangle(cornerRadius: 2).fill(.secondary.opacity(0.35)).frame(width: 3); NativeBlocks(blocks: blocks, options: options,streaming: streaming, display: display).foregroundStyle(.secondary) }.fixedSize(horizontal: false, vertical: true)
         case .list(let items, let start):
-            VStack(alignment: .leading, spacing: 8) { ForEach(Array(items.enumerated()), id: \.offset) { index, blocks in HStack(alignment: .top, spacing: 8) { Text(start.map { "\($0 + index)." } ?? "•").foregroundStyle(.secondary); NativeBlocks(blocks: blocks, options: options,streaming: streaming) } } }
+            VStack(alignment: .leading, spacing: 8) { ForEach(Array(items.enumerated()), id: \.offset) { index, blocks in HStack(alignment: .top, spacing: 8) { Text(start.map { "\($0 + index)." } ?? "•").foregroundStyle(.secondary); NativeBlocks(blocks: blocks, options: options,streaming: streaming, display: display) } } }
         case .rule: Divider()
         case .math(let source): ScrollView(.horizontal) { NativeMath(source).fixedSize().padding(.vertical, 3) }
         case .code(let language, let code, let spans): NativeCode(language: language, source: code, spans: spans)

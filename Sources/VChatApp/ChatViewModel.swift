@@ -166,9 +166,11 @@ struct TopicDraft: Codable, Sendable {
         (outputPreferences, nil)
         #endif
     }
-    var locationSettings = LocationSharingSettings() { didSet { locationSettingsRevision = UUID() } }
+    var locationSettings = LocationSharingSettings() { didSet { locationSettingsRevision = UUID(); prefetchLocation(); location.cancelChatDemands() } }
     @ObservationIgnored var locationSettingsRevision = UUID()
-    var location: DeviceLocationService
+    let locationCoordinator: LocationAcquisitionCoordinator
+    var location: DeviceLocationService { locationCoordinator.chatService }
+    var footprint: FootprintTracker { locationCoordinator.footprintTracker }
     var regexRules: [RegexRule] = []
     var activeTopicID = "legacy"
     var rooms: [String: ChatRoom] = [:]
@@ -243,14 +245,18 @@ struct TopicDraft: Codable, Sendable {
             }
         }
     }
-    init(vault: CredentialVault? = nil, location: DeviceLocationService? = nil) {
-        self.location = location ?? DeviceLocationService()
+    init(vault: CredentialVault? = nil, location: DeviceLocationService? = nil, coordinator: LocationAcquisitionCoordinator? = nil) {
+        self.locationCoordinator = coordinator ?? LocationAcquisitionCoordinator(chatService: location)
         let storage = CredentialVault.Persistence(rawValue: Bundle.main.object(forInfoDictionaryKey: "VChatCredentialPersistence") as? String ?? "") ?? .keychain
         self.vault = vault ?? CredentialVault(persistence: storage)
         if let data = UserDefaults.standard.data(forKey: "native.connection"), let saved = try? JSONDecoder().decode(ConnectionConfiguration.self, from: data) { configuration = saved }
         else { configuration = ConnectionConfiguration() }
         if let value = UserDefaults.standard.string(forKey: Self.endpointModePreference),
            let mode = EndpointMode(rawValue: value) { configuration.endpointMode = mode }
+        self.locationCoordinator.footprintTracker.setHomePlaceProvider { [weak self] in
+            guard let self else { return nil }
+            return LocalMovementSemanticCalculator.findHomePlace(in: self.locationSettings.places)
+        }
     }
     func load() async {
         if let loadTask { await loadTask.value; return }
@@ -301,6 +307,9 @@ struct TopicDraft: Codable, Sendable {
             loading = false; return
         }
         if let sample = ProcessInfo.processInfo.environment["VCHAT_TEST_DISCLOSURE_MESSAGE"] {
+            if let mode = ProcessInfo.processInfo.environment["VCHAT_TEST_TOOL_MODE"].flatMap(ToolPresentationMode.init(rawValue:)) {
+                appearance.tools = ToolDisplay(mode: mode, expansion: .none)
+            }
             let topic = ChatTopic(id:"test-disclosures",ownerId:"assistant")
             let isUser = ProcessInfo.processInfo.environment["VCHAT_TEST_MESSAGE_ROLE"] == "user"
             let message = StoredMessage(topicID:topic.id,role:isUser ? "user" : "assistant",content:sample,reasoning:isUser ? "" : "这段单独的推理")
@@ -523,7 +532,7 @@ struct TopicDraft: Codable, Sendable {
                 let room = ChatRoom(id: topic.id, messages: messages); room.draft = saved?.text ?? ""; room.attachments = saved?.attachments ?? []; rooms[topic.id] = room
             }
             guard openingID == opening else { return }
-            activeTopicID = topic.id; UserDefaults.standard.set(topic.id, forKey: "native.active-topic")
+            activeTopicID = topic.id; prefetchLocation(); UserDefaults.standard.set(topic.id, forKey: "native.active-topic")
         } catch { self.error = error.localizedDescription }
     }
     func flushDraft() async {
@@ -631,15 +640,32 @@ struct TopicDraft: Codable, Sendable {
         #endif
     }
     func send(in topicID: String? = nil, routingText: String? = nil, onDraftCleared: @escaping @MainActor () -> Void = {}) {
+        send(in: topicID, routingText: routingText, preset: nil, onDraftCleared: onDraftCleared)
+    }
+
+    func sendPreset(_ text: String) {
+        send(in: nil, routingText: nil, preset: text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private func send(in topicID: String?, routingText: String?, preset: String?, onDraftCleared: @escaping @MainActor () -> Void = {}) {
         guard !synchronizing else { error = "请等待同步完成或取消后再修改会话"; return }
         let id = topicID ?? activeTopicID
-        guard let room = rooms[id], let topic = topics.first(where: { $0.id == id }), !room.busy, (!room.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !room.attachments.isEmpty), let store else { return }
-        let content = room.draft
+        guard let room = rooms[id], let topic = topics.first(where: { $0.id == id }), let store else { return }
+        guard !room.busy else {
+            if preset != nil { error = "请等待当前回复完成后再发送" }
+            return
+        }
+        let content = preset ?? room.draft
+        let attachments = preset == nil ? room.attachments : []
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         let group = topic.ownerType == "group" ? groups.first { $0.id == topic.ownerId } : nil
         let agent = topic.ownerType == "agent" ? agents.first { $0.id == topic.ownerId } : nil
         let speakers = group.map { GroupRouting.speakers(group: $0, agents: agents, text: routingText ?? content, turn: topic.turnIndex) } ?? agent.map { [$0] } ?? []
-        guard !apiKey.isEmpty else { room.error = "请先设置聊天 API Key"; return }
-        let user = StoredMessage(topicID: room.id, authorName: profile.name.isEmpty ? "我" : profile.name, role: "user", content: content, status: "pending", attachments: room.attachments)
+        guard !apiKey.isEmpty else {
+            if preset != nil { error = "请先设置聊天 API Key" } else { room.error = "请先设置聊天 API Key" }
+            return
+        }
+        let user = StoredMessage(topicID: room.id, authorName: profile.name.isEmpty ? "我" : profile.name, role: "user", content: content, status: "pending", attachments: attachments)
         let config = configuration, key = apiKey, profile = profile, rules = regexRules, replies = replySettings
         room.busy = true; room.receivesInBackground = prefersBackgroundReplies; room.serverOwnsReply = room.receivesInBackground && prefersServerReplies; room.cancellation = nil; room.error = nil
         if room.receivesInBackground && !speakers.isEmpty { reserveReply(in:room) }
@@ -649,7 +675,7 @@ struct TopicDraft: Codable, Sendable {
                 if speakers.isEmpty { var local = user; local.status = "complete"; try await store.save(local); room.messages.append(MessageViewModel(local)) }
                 else { try await store.enqueue(user); room.messages.append(MessageViewModel(user)) }
                 noteSavedUtterance(user)
-                if room.draft == content && room.attachments == user.attachments {
+                if preset == nil, room.draft == content, room.attachments == user.attachments {
                     room.draftSave?.cancel()
                     room.draft = ""; room.attachments = []
                     if topicID != nil || self.room === room { onDraftCleared() }
@@ -659,12 +685,12 @@ struct TopicDraft: Codable, Sendable {
                 if speakers.isEmpty { throw ClientError.server(group?.mode == .inviteOnly ? "用 @名字 邀请群成员发言" : "这个会话没有可发言的 Agent，请在通讯录检查成员") }
                 var accepted = false
                 let locationPreference = room.locationPreference
-                let locationContext = await prepareLocation(for: speakers,preference: locationPreference)
-                room.locationPreference = .automatic
+                let locationContext = await prepareLocation(for: speakers, preference: locationPreference, group: group)
+                room.locationPreference = .automatic; prefetchLocation()
                 let builder = ConversationBuilder()
                 for agent in speakers {
                     guard !room.cancelled else { break }
-                    var request = try await builder.request(configuration: config, apiKey: key, profile: profile, agent: agent, group: group, messages: room.messages.map(\.record), rules: rules, output: replies.legacy, location: locationContext?.settings == locationSettings && locationSettings.shares(with: agent.id,preference: locationPreference) ? locationContext : nil, locationPolicy: locationSettings.shares(with: agent.id) ? LocationRequestContext.policy(settings: locationSettings,agentID: agent.id) : nil, advancedReplies: replies.advanced, currentUserMessageID: user.id)
+                    var request = try await builder.request(configuration: config, apiKey: key, profile: profile, agent: agent, group: group, messages: room.messages.map(\.record), rules: rules, output: replies.legacy, location: nil, locationPolicy: nil, advancedReplies: replies.advanced, currentUserMessageID: user.id)
                     request.contactActivity = services.fileNode.contactActivity(for: config, eventID: user.id)
                     if group == nil { request.contactActivity?.conversation = .init(maid:agent.name,topic:room.id,title:topic.title,text:user.content) }
                     guard !room.cancelled else { break }
@@ -672,7 +698,7 @@ struct TopicDraft: Codable, Sendable {
                     request.contactActivity?.conversation?.replyId = assistant.id
                     currentReply = assistant; room.messages.append(assistant); try await store.save(assistant.record)
                     noteSavedUtterance(assistant.record)
-                    try await receive(request, into: assistant, room: room, store: store, acceptedUser: accepted ? nil : user.id)
+                    try await receive(request, locationText: { try self.outboundLocation(locationContext, for: agent.id, preference: locationPreference) }, into: assistant, room: room, store: store, acceptedUser: accepted ? nil : user.id)
                     if room.messages.first(where: { $0.id == user.id })?.status == "complete" { accepted = true }
                     if assistant.status != "complete" { break }
                 }
@@ -694,7 +720,7 @@ struct TopicDraft: Codable, Sendable {
             }
         }
     }
-    func receive(_ request: ChatRequest, into assistant: MessageViewModel, room: ChatRoom, store: ChatStore, prefix: String = "", reasoningPrefix: String = "", acceptedUser: String? = nil) async throws {
+    func receive(_ request: ChatRequest, locationText: @escaping ChatRequest.LocationText, into assistant: MessageViewModel, room: ChatRoom, store: ChatStore, prefix: String = "", reasoningPrefix: String = "", acceptedUser: String? = nil) async throws {
         if let cancellation = room.cancellation {
             assistant.status = cancellation.rawValue; room.connection = cancellation == .stopped ? "已停止" : "已中断"
             try await store.save(assistant.record); return
@@ -704,13 +730,13 @@ struct TopicDraft: Codable, Sendable {
             if room.backgroundJobID == nil { reserveReply(in:room) }
             let job = BackgroundReplyJob(id: room.backgroundJobID!, messageID: assistant.id, topicID: room.id, userID: acceptedUser)
             room.connection = "正在接收回复"
-            let ticket = try await replyTransfers.submit(job, request: request, room: room, store: store)
+            let ticket = try await replyTransfers.submit(job, request: request, locationText: locationText, room: room, store: store)
             await collectBackgroundReply(job, ticket: ticket, room: room, store: store)
             return
         }
         #endif
         var lastSaved = ContinuousClock.now, accepted = false
-        for try await update in try await room.session.stream(request, prefix: prefix, reasoningPrefix: reasoningPrefix, segments: assistant.assistantSegments) {
+        for try await update in try await room.session.stream(request, prefix: prefix, reasoningPrefix: reasoningPrefix, segments: assistant.assistantSegments, locationText: locationText) {
             assistant.text = update.text; assistant.reasoning = update.reasoning; assistant.status = update.state.rawValue; assistant.assistantSegments = update.segments
             room.frames += 1
             let next: String = switch update.state {
@@ -737,17 +763,17 @@ struct TopicDraft: Codable, Sendable {
             defer { finishReplyTurn(in:room); room.busy = false; room.generation = nil; room.pendingCount = room.messages.filter { $0.status == "pending" }.count; if room.needsExternalReload { Task { await self.reloadTopicTools(changedID: room.id) } } }
             do {
                 let locationPreference = room.locationPreference
-                let locationContext = await prepareLocation(for: [agent],preference: locationPreference)
-                room.locationPreference = .automatic
+                let locationContext = await prepareLocation(for: [agent], preference: locationPreference, group: group)
+                room.locationPreference = .automatic; prefetchLocation()
                 let prompt = continuing && !prefix.isEmpty ? "上一条回复在传输中断开了。请从断开的地方直接接着写，不要重复已经写过的内容，也不要解释。" : nil
-                let request = try await ConversationBuilder().request(configuration: config, apiKey: key, profile: profile, agent: agent, group: group, messages: history, rules: rules, output: replies.legacy, location: locationContext, locationPolicy: locationSettings.shares(with: agent.id) ? LocationRequestContext.policy(settings: locationSettings,agentID: agent.id) : nil, advancedReplies: replies.advanced, currentUserMessageID: history.last { ($0.originalRole ?? $0.role) == "user" }?.id, transientUserPrompt: prompt)
+                let request = try await ConversationBuilder().request(configuration: config, apiKey: key, profile: profile, agent: agent, group: group, messages: history, rules: rules, output: replies.legacy, location: nil, locationPolicy: nil, advancedReplies: replies.advanced, currentUserMessageID: history.last { ($0.originalRole ?? $0.role) == "user" }?.id, transientUserPrompt: prompt)
                 guard !room.cancelled else { return }
                 var record = message.record; record.content = prefix; record.reasoning = reasoning; record.status = "connecting"
                 if !continuing { record.assistantSegments = nil }
                 try await store.reviseMessage(record)
                 message.text = prefix; message.assistantSegments = record.assistantSegments; message.reasoning = reasoning; message.status = "connecting"
                 let pending = room.messages.last { $0.role == "user" && $0.status == "pending" }?.id
-                try await receive(request, into: message, room: room, store: store, prefix: prefix, reasoningPrefix: reasoning, acceptedUser: pending)
+                try await receive(request, locationText: { try self.outboundLocation(locationContext, for: agent.id, preference: locationPreference) }, into: message, room: room, store: store, prefix: prefix, reasoningPrefix: reasoning, acceptedUser: pending)
             } catch {
                 message.status = room.cancellation?.rawValue ?? "interrupted"; room.error = error.localizedDescription
                 do { try await store.save(message.record) } catch { room.error = "本机保存失败：\(error.localizedDescription)" }
