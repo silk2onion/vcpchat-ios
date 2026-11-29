@@ -1237,3 +1237,57 @@ extension PhoneInteractionTests {
         XCTAssertNotNil(Bundle(url: plugins.appendingPathComponent("ReplyActivity.appex")))
     }
 }
+
+extension PhoneInteractionTests {
+    @MainActor func testHistoryListStartsAtLatestBeforeDeferredScrollAndDoesNotPinTheReader() async throws {
+        let window = try host(List(0..<36, id: \.self) { i in
+            Text("History row \(i)").frame(height: 80)
+        }.listStyle(.plain).background { TranscriptScrollObserver(startsAtLatest: true) { _ in } })
+        defer { window.isHidden = true }
+        let list = try XCTUnwrap(find(UICollectionView.self, in: window))
+        list.layoutIfNeeded()
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        let bottom = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
+        XCTAssertGreaterThan(bottom, list.bounds.height)
+        XCTAssertEqual(list.contentOffset.y, bottom, accuracy: 2, "History must start at the latest row on its first layout")
+        list.setContentOffset(CGPoint(x: 0, y: 120), animated: false)
+        window.layoutIfNeeded(); list.layoutIfNeeded()
+        XCTAssertEqual(list.contentOffset.y, 120, accuracy: 2)
+    }
+}
+
+extension PhoneInteractionTests {
+    @MainActor func testCompletedCardIsRevealedOnlyWithItsOwnLayout() async throws {
+        let hostWindow = try host(Color.clear), controller = IslandController()
+        defer { controller.unmount(); hostWindow.isHidden = true }
+        let shell = HTMLIslandPolicy.document("", motion: true, media: true, dark: false)
+        for (name, height) in [("first", 204), ("second", 312)] {
+            let source = "<div id='vcp-root' style='height:\(height)px'>\(name)</div>"
+            controller.mount(shell, source: source, streaming: false, media: true, stickers: StickerContext())
+            let web = try XCTUnwrap(controller.view)
+            XCTAssertEqual(web.alpha, 0, "Do not show the empty shell or the previous card while replacing the document")
+            if web.superview == nil { web.frame = CGRect(x: 0, y: 0, width: 320, height: 400); hostWindow.addSubview(web) }
+            try await eventually("finished card has its own height and is visible") {
+                controller.height == CGFloat(height) && web.alpha == 1
+            }
+            let text = try await web.evaluateJavaScript("document.querySelector('#vcp-root')?.textContent")
+            XCTAssertEqual(text as? String, name)
+        }
+    }
+}
+
+extension PhoneInteractionTests {
+    @MainActor func testReopenedHistoryUsesOnlyTheMatchingFinishedRender() async throws {
+        let input = RenderState.Input(source: "**history-\(UUID())**", options: .init(), dark: false,
+                                      streaming: false, rules: [], role: "assistant", depth: 0, receipt: false)
+        let first = RenderState(); first.update(input)
+        try await eventually("stored message parsed") { first.hasRendered }
+        let reopened = RenderState(); reopened.update(input)
+        XCTAssertTrue(reopened.hasRendered, "A matching history row should be ready on its first pass")
+        XCTAssertEqual(first.blocks, reopened.blocks)
+        var changed = input; changed.dark = true
+        XCTAssertNil(RenderState.prepared(changed))
+        changed = input; changed.streaming = true
+        XCTAssertNil(RenderState.prepared(changed))
+    }
+}

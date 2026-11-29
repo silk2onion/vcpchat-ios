@@ -282,7 +282,7 @@ extension EnvironmentValues { public var messageViewport: CGRect? { get { self[V
         revision += 1
     }
 }
-@MainActor @Observable private final class IslandController: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+@MainActor @Observable final class IslandController: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     private struct Input: Equatable { var source: String; var streaming: Bool }
     let id = UUID()
     var view: WKWebView?
@@ -309,6 +309,11 @@ extension EnvironmentValues { public var messageViewport: CGRect? { get { self[V
             return
         }
         updateTask?.cancel(); updateTask = nil; generation = UUID(); ready = false
+        #if os(iOS)
+        web.alpha = 0; web.accessibilityElementsHidden = true
+        #else
+        web.alphaValue = 0
+        #endif
         view = web; self.document = document; latest = input; pending = input; failed = false
         web.configuration.userContentController.removeAllScriptMessageHandlers()
         web.configuration.userContentController.removeAllUserScripts()
@@ -316,7 +321,12 @@ extension EnvironmentValues { public var messageViewport: CGRect? { get { self[V
         // The isolated host world exposes only measured height, never native commands.
         let epoch = generation.uuidString
         let script = "window.VCPBubbleEpoch='" + epoch + "';\n" + runtime + "\n;" + """
-        (()=>{let previous=0;const epoch='\(epoch)';const measure=()=>{let h=Math.ceil(document.body.getBoundingClientRect().height);if(h!==previous){previous=h;window.webkit.messageHandlers.vcpHeight.postMessage({height:h,epoch})}};new ResizeObserver(measure).observe(document.body);measure()})();
+        (()=>{let previous=-1, painted=false, scheduled=false;const epoch='\(epoch)';
+        const measure=()=>{if(!painted)return;const height=Math.ceil(document.body.getBoundingClientRect().height);
+          if(height!==previous){previous=height;window.webkit.messageHandlers.vcpHeight.postMessage({height,epoch})}};
+        new ResizeObserver(measure).observe(document.body);
+        window.VCPBubbleDidApply=()=>{if(scheduled)return;scheduled=true;
+          requestAnimationFrame(()=>{painted=true;measure()})};})();
         """
         web.configuration.userContentController.addUserScript(WKUserScript(source: script,injectionTime: .atDocumentEnd,forMainFrameOnly: true,in: .defaultClient))
         web.navigationDelegate = self; web.setAllMediaPlaybackSuspended(!media)
@@ -351,12 +361,24 @@ extension EnvironmentValues { public var messageViewport: CGRect? { get { self[V
     func userContentController(_ userContentController: WKUserContentController,didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame,let payload = message.body as? [String:Any],payload["epoch"] as? String == generation.uuidString,let number = payload["height"] as? NSNumber else { return }
         let value = number.doubleValue
-        if value.isFinite { height = max(44,value) }
+        guard value.isFinite, let web = view else { return }
+        height = max(44,value)
+        #if os(iOS)
+        web.alpha = 1; web.accessibilityElementsHidden = false
+        #else
+        web.alphaValue = 1
+        #endif
     }
     func webView(_ webView: WKWebView,decidePolicyFor navigationAction: WKNavigationAction,decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
         decisionHandler(navigationAction.request.url?.absoluteString == "about:blank" && navigationAction.navigationType == .other ? .allow : .cancel)
     }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed = true; unmount() }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { reportNavigationFailure(webView, navigation) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { reportNavigationFailure(webView, navigation) }
+    private func reportNavigationFailure(_ web: WKWebView, _ navigation: WKNavigation?) {
+        guard web === view, let navigation, navigation === self.navigation else { return }
+        failed = true; failureMessage = "卡片未能加载，重新进入可重试"; unmount()
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { guard webView === view else { return }; failed = true; unmount() }
 }
 
 struct HTMLIsland: View {
@@ -402,7 +424,7 @@ struct HTMLIsland: View {
         } else if controller.failed {
             Label(controller.failureMessage, systemImage: "arrow.clockwise").font(.callout).frame(height: controller.height)
         } else {
-            Label(visible ? "等待加载视觉气泡" : "视觉气泡已暂停", systemImage: "rectangle.inset.filled").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity).frame(height: controller.height)
+            Color.clear.frame(maxWidth: .infinity).frame(height: controller.height).accessibilityHidden(true)
         }
     }
     private var photoSurface: some View {

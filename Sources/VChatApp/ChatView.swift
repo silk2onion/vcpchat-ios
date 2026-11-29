@@ -198,7 +198,7 @@ private struct ChatTimeline: View {
                         .scrollContentBackground(.hidden)
                         .buttonStyle(.plain)
                         .background {
-                            TranscriptScrollObserver { event in
+                            TranscriptScrollObserver(startsAtLatest: following.canScrollToLatest && target == nil && !model.transcript.isEmpty) { event in
                                 switch event {
                                 case .layoutChanged: if following.canScrollToLatest { layoutVersion += 1 }
                                 case .began: following.beginInteraction()
@@ -304,7 +304,6 @@ private struct BubblePressTarget: View {
 private struct NativeMessageRow: View {
     let message: MessageViewModel
     let model: ChatViewModel
-    @State private var entered = false
     @State private var glowing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
@@ -332,8 +331,7 @@ private struct NativeMessageRow: View {
                 }
             }
         }.frame(maxWidth: .infinity,alignment: message.role == "user" ? .trailing : .leading)
-        .opacity(motion && !entered ? 0 : 1).offset(y: motion && !entered ? 10 : 0).scaleEffect(motion && !entered ? 0.985 : 1)
-        .onAppear { withAnimation(motion ? .timingCurve(0.2,0.8,0.2,1,duration: 0.32) : nil) { entered = true }; updateGlow() }
+        .onAppear { updateGlow() }
         .onChange(of: streaming) { _,_ in updateGlow() }.onChange(of: motion) { _,_ in updateGlow() }.onDisappear { glowing = false }
     }
     private func updateGlow() { var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { glowing = false }; if streaming && motion { withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { glowing = true } } }

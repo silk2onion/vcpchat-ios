@@ -158,6 +158,7 @@
         }
         previousChildren = Array.from(mount.children,(node,i) => ({node, html:children[i]}));
         if (!streaming) { adaptLightInk(); if (!lifecycleDelivered) { pageLifecycle(true); lifecycleDelivered = true; } }
+        window.VCPBubbleDidApply?.();
     }
     window.VCPBubbleStream = {
         displayDirect,

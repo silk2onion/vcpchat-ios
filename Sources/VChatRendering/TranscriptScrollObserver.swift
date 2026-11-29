@@ -9,17 +9,27 @@ public enum TranscriptScrollEvent: Equatable, Sendable {
 /// Observe the existing scroll view. Never replace its delegate or add a competing pan gesture.
 public struct TranscriptScrollObserver: View {
     private let action: @MainActor (TranscriptScrollEvent) -> Void
-    public init(action: @escaping @MainActor (TranscriptScrollEvent) -> Void) { self.action = action }
-    public var body: some View { NativeScrollObserver(action: action).frame(width: 0,height: 0).accessibilityHidden(true) }
+    private let startsAtLatest: Bool
+    public init(startsAtLatest: Bool = false, action: @escaping @MainActor (TranscriptScrollEvent) -> Void) {
+        self.startsAtLatest = startsAtLatest; self.action = action
+    }
+    public var body: some View {
+        #if os(iOS)
+        NativeScrollObserver(startsAtLatest: startsAtLatest, action: action).frame(width: 0,height: 0).accessibilityHidden(true)
+        #else
+        NativeScrollObserver(action: action).frame(width: 0,height: 0).accessibilityHidden(true)
+        #endif
+    }
 }
 
 #if os(iOS)
 import UIKit
 
 private struct NativeScrollObserver: UIViewRepresentable {
+    let startsAtLatest: Bool
     let action: @MainActor (TranscriptScrollEvent) -> Void
-    func makeUIView(context: Context) -> ScrollProbe { let view = ScrollProbe(); view.isUserInteractionEnabled = false; view.action = action; return view }
-    func updateUIView(_ uiView: ScrollProbe, context: Context) { uiView.action = action; uiView.connect() }
+    func makeUIView(context: Context) -> ScrollProbe { let view = ScrollProbe(); view.isUserInteractionEnabled = false; view.startsAtLatest = startsAtLatest; view.action = action; return view }
+    func updateUIView(_ uiView: ScrollProbe, context: Context) { uiView.action = action; uiView.startsAtLatest = startsAtLatest; uiView.connect() }
     static func dismantleUIView(_ uiView: ScrollProbe, coordinator: ()) { uiView.disconnect() }
 }
 @MainActor private final class ScrollProbe: UIView {
@@ -27,6 +37,8 @@ private struct NativeScrollObserver: UIViewRepresentable {
     private weak var scroll: UIScrollView?
     private var observation: NSKeyValueObservation?
     private var sizeObservation: NSKeyValueObservation?
+    var startsAtLatest = false
+    private var initialPlacementFinished = false
     private var layoutPending = false
     private var displayLink: CADisplayLink?
     private var active = false
@@ -55,9 +67,9 @@ private struct NativeScrollObserver: UIViewRepresentable {
         guard let target else { return }
         scroll = target
         sizeObservation = target.observe(\.contentSize,options: [.new]) { [weak self] _,_ in
-            MainActor.assumeIsolated { self?.layoutChanged() }
+            MainActor.assumeIsolated { self?.placeInitialViewport(); self?.layoutChanged() }
         }
-        layoutChanged()
+        placeInitialViewport(); layoutChanged()
         target.panGestureRecognizer.addTarget(self,action: #selector(panned(_:)))
         observation = target.observe(\.contentOffset,options: [.new]) { [weak self] _,_ in
             MainActor.assumeIsolated {
@@ -73,7 +85,27 @@ private struct NativeScrollObserver: UIViewRepresentable {
             action?(.layoutChanged)
         }
     }
-    override func layoutSubviews() { super.layoutSubviews(); connect() }
+    // List otherwise paints row zero before ScrollViewReader's deferred follow request.
+    // Resolve the initial offset once, in native layout; later reflows use normal following.
+    private func placeInitialViewport() {
+        guard startsAtLatest, !initialPlacementFinished, let scroll, scroll.bounds.height > 0,
+              !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
+        let bottom = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+        guard bottom > -scroll.adjustedContentInset.top else { return }
+        // The initial contentSize is estimated: an offset into it can land halfway
+        // through a long history. Target the actual last item, including our sentinel.
+        if let list = scroll as? UICollectionView {
+            guard let section = (0..<list.numberOfSections).reversed().first(where: { list.numberOfItems(inSection: $0) > 0 }) else { return }
+            let last = IndexPath(item: list.numberOfItems(inSection: section) - 1, section: section)
+            if list.indexPathsForVisibleItems.contains(last) { initialPlacementFinished = true; return }
+            initialPlacementFinished = true
+            list.scrollToItem(at: last, at: .bottom, animated: false)
+        } else {
+            initialPlacementFinished = true
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: bottom), animated: false)
+        }
+    }
+    override func layoutSubviews() { super.layoutSubviews(); connect(); placeInitialViewport() }
     private func nativeList(in view: UIView) -> UIScrollView? {
         if let list = view as? UIScrollView,(list is UICollectionView || list is UITableView),!list.isHidden { return list }
         for child in view.subviews { if let list = nativeList(in: child) { return list } }
@@ -90,6 +122,7 @@ private struct NativeScrollObserver: UIViewRepresentable {
         if gesture.state == .began || gesture.state == .changed { begin() }
     }
     private func begin() {
+        initialPlacementFinished = true
         if !active { active = true; action?(.began) }
         if displayLink == nil {
             let link = CADisplayLink(target: self,selector: #selector(checkForIdle))

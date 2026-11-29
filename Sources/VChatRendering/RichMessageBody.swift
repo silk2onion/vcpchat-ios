@@ -7,10 +7,29 @@ import UIKit
 import AppKit
 #endif
 
-@MainActor @Observable private final class RenderState {
+@MainActor @Observable final class RenderState {
     var blocks: [RenderBlock] = []
     var hasRendered = false
     var streaming = false
+    private struct Finished { let input: Input; let blocks: [RenderBlock] }
+    private final class Entry { let value: Finished; init(_ value: Finished) { self.value = value } }
+    private static let recent: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>(); cache.countLimit = 48; cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+    static func prepared(_ input: Input) -> [RenderBlock]? {
+        guard !input.streaming, let entry = recent.object(forKey: input.source as NSString), entry.value.input == input else { return nil }
+        return entry.value.blocks
+    }
+    private static func rasterBytes(_ block: RenderBlock) -> Int {
+        switch block {
+        case .diagram(_, let raster): return raster.image.map { $0.bytesPerRow * $0.height } ?? 0
+        case .quote(let nested): return nested.reduce(0) { $0 + rasterBytes($1) }
+        case .list(let items, _): return items.reduce(0) { sum, row in row.reduce(sum) { $0 + rasterBytes($1) } }
+        default: return 0
+        }
+    }
+    @ObservationIgnored private var requested: Input?
     @ObservationIgnored private var pending: Input?
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
@@ -46,6 +65,11 @@ import AppKit
     }
     struct Input: Equatable { var source: String; var options: RenderOptions; var dark: Bool; var streaming: Bool; var rules: [RegexRule]; var role: String; var depth: Int; var receipt: Bool }
     func update(_ input: Input) {
+        guard requested != input else { return }
+        requested = input
+        if let prior = Self.prepared(input) {
+            cancel(); requested = input; blocks = prior; streaming = false; hasRendered = true; return
+        }
         pending = input
         guard worker == nil else { return }
         let id = UUID(); generation = id
@@ -56,15 +80,19 @@ import AppKit
                     let rendered = try await render(input)
                     if !Task.isCancelled && generation == id, pending == nil || input.streaming && pending?.streaming == true && pending?.source.hasPrefix(input.source) == true {
                         blocks = rendered; streaming = input.streaming; hasRendered = true
+                        if !input.streaming {
+                            let cost = rendered.reduce(input.source.utf8.count * 2) { $0 + Self.rasterBytes($1) }
+                            Self.recent.setObject(Entry(Finished(input: input, blocks: rendered)), forKey: input.source as NSString, cost: cost)
+                        }
                     }
-                    try await Task.sleep(for: .milliseconds(70))
+                    if input.streaming { try await Task.sleep(for: .milliseconds(70)) }
                 } catch is CancellationError { break }
                 catch { if generation == id, !Task.isCancelled, pending == nil { blocks = [.literal("消息渲染失败：" + error.localizedDescription)] } }
             }
             if generation == id { worker = nil }
         }
     }
-    func cancel() { generation = UUID(); worker?.cancel(); worker = nil; pending = nil; prefixCache=nil; openFence=nil }
+    func cancel() { requested = nil; generation = UUID(); worker?.cancel(); worker = nil; pending = nil; prefixCache=nil; openFence=nil }
 }
 public struct RichMessageBody: View {
     public var source: String
@@ -122,8 +150,9 @@ public struct RichMessageBody: View {
     private var content: some View {
         Group {
             if plain { MessageProse(AttributedString(source)) }
-            else if !rendering.hasRendered && rendering.blocks.isEmpty { Text("正在排版…").font(.caption).foregroundStyle(.secondary).frame(minHeight: 44) }
-            else { NativeBlocks(blocks: rendering.blocks, options: options,streaming: rendering.streaming).equatable() }
+            else if let blocks = rendering.hasRendered || !rendering.blocks.isEmpty ? rendering.blocks : RenderState.prepared(input) {
+                NativeBlocks(blocks: blocks, options: options, streaming: rendering.streaming).equatable()
+            } else { Text("正在排版…").font(.caption).foregroundStyle(.secondary).frame(minHeight: 44) }
         }
         .frame(maxWidth: expandsToFill ? .infinity : nil, alignment: .leading)
         .onChange(of: input, initial: true) { _, input in
