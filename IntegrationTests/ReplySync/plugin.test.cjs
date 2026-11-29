@@ -52,3 +52,58 @@ test('byte cursors page a large Unicode reply and the downloaded archive matches
   assert.ok(parts.length>=3);assert.equal(Buffer.concat(parts).toString(),payload);
   assert.deepEqual(Buffer.from(archive.data,'base64'),Buffer.concat([Buffer.from(first.data,'base64'),...parts]));
 });
+
+test('mounted phone endpoint accepts jobs after VCP hot reload without remounting',async t=>{
+  const plugin=require('../../Companion/VChatReplySync');
+  const f=await fixture(undefined,true); t.after(()=>f.close());
+  const cfg={PROJECT_BASE_PATH:f.directory,PORT:new URL(f.base).port,Key:'fixture'};
+  const headers={Authorization:'Bearer fixture','Content-Type':'application/json','X-VChat-Proof':'a'.repeat(64),'X-VChat-Route':'chat'};
+  const caps=()=>fetch(f.base+f.prefix+'/capabilities',{headers});
+  assert.equal((await caps()).status,200);
+  await plugin.shutdown();
+  assert.equal((await caps()).status,503);
+  plugin.initialize(cfg);
+  assert.equal((await caps()).status,200);
+  assert.equal((await fetch(f.base+f.prefix+'/capabilities',{headers:{Authorization:'Bearer wrong'}})).status,401);
+  const url=f.base+f.prefix+'/jobs/'+crypto.randomUUID();
+  const put=()=>fetch(url,{method:'PUT',headers,body:JSON.stringify({model:'reload',stream:true,messages:[{role:'user',content:'hello'}]})});
+  assert.equal((await put()).status,200);
+  const first=await (await fetch(url,{headers})).json(); assert.equal(first.state,'running');
+  plugin.initialize(cfg);
+  assert.equal(await (await fetch(f.base+'/release/reload')).text(),'1');
+  assert.equal((await (await fetch(url+'/result',{headers})).json()).state,'complete');
+  await plugin.shutdown();plugin.initialize(cfg);
+  assert.equal((await put()).status,200);
+  assert.equal((await (await fetch(url+'/result',{headers})).json()).state,'complete');
+  assert.equal(f.requests.length,1);
+});
+
+test('durable iPhone chat forwards only contact activity and retries one generation',async t=>{
+  const f=await fixture(); t.after(()=>f.close());
+  const headers={'Content-Type':'application/json',Authorization:'Bearer fixture','X-VChat-Proof':'5'.repeat(64),'X-VChat-Route':'chat'};
+  const url=f.base+f.prefix+'/jobs/'+crypto.randomUUID();
+  const activity={kind:'human_send',deviceId:'test-phone',eventId:'turn-1',conversation:{maid:'Amadeus',topic:'room',text:'hello',replyId:'reply-1'}};
+  const put=a=>fetch(url,{method:'PUT',headers,body:JSON.stringify({model:'activity',messages:[{role:'user',content:'hello'}],stream:true,vcpchatExtensions:{contactActivity:a,other:'do not forward'}})});
+  assert.equal((await put(activity)).status,200);
+  await fetch(url,{headers});
+  assert.deepEqual(f.requests[0].extensions,{contactActivity:activity});
+  assert.equal((await put(activity)).status,200);
+  assert.equal((await put({...activity,eventId:'turn-2'})).status,409);
+  await fetch(f.base+'/release/activity');
+  assert.equal(f.requests.length,1);
+});
+
+test('an upgraded service accepts a legacy job retry without recording a second send',async t=>{
+  const f=await fixture();t.after(()=>f.close());
+  const id=crypto.randomUUID(),url=f.base+f.prefix+'/jobs/'+id;
+  const headers={'Content-Type':'application/json',Authorization:'Bearer fixture','X-VChat-Proof':'6'.repeat(64),'X-VChat-Route':'chat'};
+  const body={model:'legacy',messages:[{role:'user',content:'before upgrade'}],stream:true};
+  const put=b=>fetch(url,{method:'PUT',headers,body:JSON.stringify(b)});
+  await put(body);await fetch(url,{headers});await fetch(f.base+'/release/legacy');await fetch(url+'/result',{headers});
+  const fs=require('node:fs'),file=require('node:path').join(f.directory,id,'state.json');
+  const meta=JSON.parse(fs.readFileSync(file));delete meta.contactAware;fs.writeFileSync(file,JSON.stringify(meta));
+  await f.restart();
+  assert.equal((await put({...body,vcpchatExtensions:{contactActivity:{kind:'human_send',deviceId:'old-phone',eventId:'old-turn'}}})).status,200);
+  assert.equal((await put({...body,model:'different'})).status,409);
+  assert.equal(f.requests.length,1);
+});

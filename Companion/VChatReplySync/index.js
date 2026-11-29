@@ -113,6 +113,9 @@ function createService({ directory, port, key, ttl = TTL }) {
         // Forward only the client's supported completion parameters to a fixed local route.
         const params = {};
         for (const k of ['model','messages','stream','temperature','max_tokens','contextTokenLimit']) if (b[k] !== undefined) params[k]=b[k];
+        // Jobs created before contact activity was forwarded must still accept their original retries.
+        if ((!job || job.meta.contactAware) && b.vcpchatExtensions?.contactActivity)
+          params.vcpchatExtensions = {contactActivity:b.vcpchatExtensions.contactActivity};
         const body = JSON.stringify(params);
         if (Buffer.byteLength(body)>32*1024*1024) throw reject(413,'request-too-large');
         const fingerprint = hash(kind+'\n'+body);
@@ -122,7 +125,7 @@ function createService({ directory, port, key, ttl = TTL }) {
           cleanup();
           if (jobs.size >= 256 || workers.size >= 8 || stored >= 256*1024*1024) throw reject(429,'capacity');
           // Reserve synchronously before launching any asynchronous work. No subscriber owns the POST.
-          job=reserve(id,{owner:hash(proof),fingerprint,state:'running',created:Date.now()});
+          job=reserve(id,{owner:hash(proof),fingerprint,contactAware:true,state:'running',created:Date.now()});
           const worker = generate(job,kind,body,auth); workers.add(worker);
           worker.then(()=>workers.delete(worker),()=>workers.delete(worker));
         }
@@ -195,12 +198,21 @@ function createService({ directory, port, key, ttl = TTL }) {
 }
 
 let service;
+function initialize(config) {
+  if (!service && config?.PROJECT_BASE_PATH) {
+    service=createService({directory:path.join(config.PROJECT_BASE_PATH,'PluginData','VChatReplySync'),port:Number(config.PORT),key:config.Key});
+  }
+}
 module.exports = {
-  initialize() {},
+  initialize,
   registerApiRoutes(router, config, projectBasePath) {
-    service=createService({directory:path.join(projectBasePath,'PluginData','VChatReplySync'),port:Number(process.env.PORT),key:process.env.Key});
-    router.use((req,res)=>service.handle(req,res));
+    initialize({PROJECT_BASE_PATH:projectBasePath,PORT:process.env.PORT,Key:process.env.Key});
+    router.use((req,res)=>service ? service.handle(req,res) : json(res,503,{error:'service-stopping'}));
   },
-  shutdown() { return service?.close(); },
+  shutdown() {
+    const closing=service;
+    service=undefined;
+    return closing?.close();
+  },
   createService
 };

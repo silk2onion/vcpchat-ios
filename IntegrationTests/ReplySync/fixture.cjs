@@ -20,7 +20,7 @@ async function fixture(directory=fs.mkdtempSync(path.join(os.tmpdir(),'vchat-rep
     }
     if(req.url.startsWith('/v1/chat') && req.method==='POST') {
       const model=req.body.model;
-      requests.push({model,url:req.url}); runs.set(model,res);
+      requests.push({model,url:req.url,extensions:req.body.vcpchatExtensions}); runs.set(model,res);
       res.writeHead(200,{'Content-Type':'text/event-stream'});
       res.write('data: '+JSON.stringify({choices:[{delta:{content:'首段',reasoning_content:'思'}}]})+'\n\n');
     } else if(req.url.startsWith('/count/')) { res.end(String(requests.filter(r=>r.model===req.url.slice(7)).length));
