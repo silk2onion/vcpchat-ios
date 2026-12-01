@@ -18,8 +18,25 @@ public struct CodeSpan: Sendable, Equatable {
     public init(text: String, color: [Double]? = nil) { self.text = text; self.color = color }
 }
 public enum InlineRun: Sendable, Equatable { case text(AttributedString); case math(String); case media(MessageMedia) }
+/// Display data for one sealed call. Its arguments never enter the markup parser.
+public struct HostedFunctionBlock: Sendable, Equatable {
+    enum Detail: Sendable, Equatable { case arguments(JSONValue), unparsed(String), diary(VCPMarkup.Diary) }
+    let name: String
+    let detail: Detail
+    let argumentBytes: Int
+    init(_ call: HostedCall) {
+        let raw = call.function.arguments
+        let args = try? JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8))
+        let tool = args?["tool_name"].text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        name = tool.isEmpty ? call.function.name : tool
+        argumentBytes = raw.utf8.count
+        if let diary = VCPMarkup.hostedDiary(function: call.function.name, arguments: args) { detail = .diary(diary) }
+        else { detail = args.map(Detail.arguments) ?? .unparsed(raw) }
+    }
+}
 public enum RenderBlock: Sendable, Equatable {
     case html(String)
+    case hostedCall(HostedFunctionBlock)
     case buttonReceipt(String)
     case diagram(String, DiagramRaster)
     case vcp(VCPMarkup.Segment)

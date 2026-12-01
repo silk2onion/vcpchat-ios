@@ -80,7 +80,6 @@ enum ToolPresentation {
     }
     struct Row: Identifiable {
         var block: Block
-        var segment: VCPMarkup.Segment
         var name: String
         var status: Status
         var kind: Kind
@@ -91,7 +90,8 @@ enum ToolPresentation {
         var partner: VCPMarkup.Segment?
         var partnerReceipt = false
         var partnerID: Int?
-        var isSummary: Bool { if case .summary = segment { true } else { false } }
+        var isSummary: Bool { if case .vcp(.summary) = block.value { true } else { false } }
+        var isHosted: Bool { if case .hostedCall = block.value { true } else { false } }
         var id: Int { block.id - block.results.count }
         // A later summary inherits a choice made on one of its still-independent details.
         func choice(in choices: [Int: Bool]) -> Bool? {
@@ -100,11 +100,12 @@ enum ToolPresentation {
             guard !block.results.isEmpty else { return nil }
             return ((id + 1)...block.id).compactMap { choices[$0] }.first
         }
-        var title: String {
-            name
+        var title: String { isHosted ? "函数调用 · " + name : name }
+        var icon: String { isHosted ? "function" : kind.icon }
+        var isRequest: Bool {
+            switch block.value { case .hostedCall, .vcp(.tool): true; default: false }
         }
-        var isRequest: Bool { if case .tool = segment { true } else { false } }
-        var hasResult: Bool { if case .result = segment { true } else { partner != nil } }
+        var hasResult: Bool { if case .vcp(.result) = block.value { true } else { partner != nil } }
         func startsOpen(_ expansion: ToolDefaultExpansion) -> Bool {
             expansion == .all || expansion == .attention && status.needsAttention
         }
@@ -143,11 +144,13 @@ enum ToolPresentation {
             let block = visible[index]
             index += 1
             guard var row = row(block, streaming: streaming, media: media) else { items.append(.block(block)); continue }
-            if pairResults, row.isRequest, index < visible.count,
-               case .vcp(.result(let result, _)) = visible[index].value,
+            // Hosted batches have call IDs, but their shared receipt doesn't identify
+            // individual calls. Keep their wire order instead of guessing by name.
+            if pairResults, row.isRequest, !row.isHosted, index < visible.count,
+               case .vcp(let partner) = visible[index].value, case .result(let result, _) = partner,
                !result.tool.isEmpty, result.tool == row.name,
                let output = self.row(visible[index], streaming: streaming, media: media) {
-                row.partner = output.segment
+                row.partner = partner
                 row.partnerReceipt = output.block.receipt
                 row.partnerID = output.id
                 row.status = output.status
@@ -236,6 +239,9 @@ enum ToolPresentation {
     }
 
     private static func row(_ block: Block, streaming: Bool, media: Bool) -> Row? {
+        if case .hostedCall(let call) = block.value {
+            return Row(block: block, name: call.name, status: .request, kind: .other)
+        }
         guard case .vcp(let segment) = block.value else { return nil }
         switch segment {
         case .tool(let name, let command, let body, let closed):
@@ -243,13 +249,13 @@ enum ToolPresentation {
             let kind = Kind(command: command, name: name)
             let target = ["powershell","text","keys","path","paths","filePath","file","glob","query","url","prompt"].lazy
                 .map { VCPMarkup.field(body, $0) }.first { !$0.isEmpty } ?? ""
-            return Row(block: block, segment: segment, name: name,
+            return Row(block: block, name: name,
                        status: closed ? .request : (streaming ? .running : .stopped), kind: kind,
                        resource: firstLine(target), detail: firstLine(command))
         case .result(let result, let closed):
             let name = result.tool.isEmpty ? "工具结果" : result.tool
             let status: Status = closed || !result.status.isEmpty ? Status(result.status) : (streaming ? .running : .stopped)
-            return Row(block: block, segment: segment, name: name, status: status,
+            return Row(block: block, name: name, status: status,
                        kind: Kind(command: "", name: name), preview: firstLine(result.content),
                        media: media && hasMedia(result))
         case .summary(let entries, let closed):
@@ -258,16 +264,16 @@ enum ToolPresentation {
                 $0.range(of: "❌|失败|错误|拒绝|超时|error|failed|timeout|rejected", options: [.regularExpression, .caseInsensitive]) != nil
             }
             let waiting = statuses.contains(.waiting) || entries.contains { $0.contains("待确认") }
-            return Row(block: block, segment: segment, name: "本轮工具调用摘要",
+            return Row(block: block, name: "本轮工具调用摘要",
                        status: issue ? .failed : waiting ? .waiting : .summary, kind: .plan,
                        preview: closed ? "\(block.results.isEmpty ? entries.count : block.results.count) 项" : (streaming ? "接收中" : "已中断"),
                        media: media && block.results.contains(where: hasMedia))
         case .batch(let parts, let closed):
             if case .note(let text) = parts.first {
-                return Row(block: block, segment: segment, name: "工具回执", status: .summary, kind: .other,
+                return Row(block: block, name: "工具回执", status: .summary, kind: .other,
                            preview: firstLine(text), media: media && hasMedia(text))
             }
-            return Row(block: block, segment: segment, name: "工具回执",
+            return Row(block: block, name: "工具回执",
                        status: closed ? .summary : (streaming ? .running : .stopped), kind: .other)
         case .text, .think, .diary, .divider, .push: return nil
         }
@@ -337,13 +343,17 @@ enum ToolPresentation {
     private static func foldTurn(_ items: [Item], expansion: ToolDefaultExpansion) -> [Item] {
         var output: [Item] = [], run: [Row] = []
         func flush() {
-            let calls = run.filter { !$0.isSummary && $0.status != .summary }
-            if calls.count < 2 {
+            // In a native run the requests are explicit. Parallel or batched results
+            // stay visible, but are not additional calls.
+            let count = run.contains(where: \.isHosted)
+                ? run.lazy.filter(\.isRequest).count
+                : run.lazy.filter { !$0.isSummary && $0.status != .summary }.count
+            if count < 2 {
                 output.append(contentsOf: run.map(Item.row))
             } else {
                 let failed = run.filter { $0.status == .failed }.count
                 output.append(.group(Group(style: .turn, members: run.map(Item.row),
-                    title: "已处理 · \(calls.count) 次工具调用", stats: failed == 0 ? "" : "\(failed) 个失败",
+                    title: "已处理 · \(count) 次工具调用", stats: failed == 0 ? "" : "\(failed) 个失败",
                     icon: "checkmark.circle", startsOpen: run.contains { $0.startsOpen(expansion) })))
             }
             run.removeAll(keepingCapacity: true)

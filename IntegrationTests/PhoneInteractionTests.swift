@@ -1277,6 +1277,67 @@ extension PhoneInteractionTests {
 }
 
 extension PhoneInteractionTests {
+    @MainActor func testMixedNativeTimelineKeepsOrderStatusAndCallCount() async throws {
+        func call(_ id: String, _ args: String) -> HostedCall {
+            var call = HostedCall()
+            call.id = id; call.type = "function"; call.function.name = "Lookup"; call.function.arguments = args
+            return call
+        }
+        let first = call("a", #"{"arg":"<em>原文</em>"}"#), second = call("b", "未解析参数")
+        let receipt = """
+        <<<[ROLE_DIVIDE_USER]>>>
+        <<<[VCP_TOOL_BATCH_START:a]>>>
+        [[VCP调用结果信息汇总:
+        工具名称: Lookup
+        执行状态: 失败
+        返回内容: ![地图](https://example.org/map.png)
+        VCP调用结果结束]]
+        <<<[VCP_TOOL_BATCH_END:a]>>>
+        <<<[END_ROLE_DIVIDE_USER]>>>
+        """
+        let text = """
+        <<<[TOOL_REQUEST]>>>
+        tool_name:「始」文本工具「末」
+        <<<[END_TOOL_REQUEST]>>>
+        接下来单独查询。
+        """
+        let input = RenderState.Input(source: receipt + text, options: .init(), dark: false,
+            streaming: false, rules: [], role: "assistant", depth: 0, receipt: false,
+            hostedSegments: [.calls([first]), .receipt(receipt), .calls([second]), .text(text), .calls([first])])
+        let state = RenderState(); state.update(input)
+        try await eventually("render native calls with interleaved markup") { state.hasRendered }
+        func projected(_ mode: ToolPresentationMode, streaming: Bool = false) -> [ToolPresentation.Item] {
+            ToolPresentation.project(state.blocks, display: .init(mode: mode), streaming: streaming, media: true)
+        }
+        let items = projected(.process)
+        guard items.count == 3, case .group(let group) = items[0],
+              case .block = items[1], case .row(let single) = items[2] else {
+            return XCTFail("Prose must divide the three-call run from the single native call.")
+        }
+        XCTAssertEqual(group.title, "已处理 · 3 次工具调用"); XCTAssertTrue(single.isHosted)
+        let rows: [ToolPresentation.Row] = group.members.compactMap { if case .row(let row) = $0 { row } else { nil } }
+        guard rows.count == 4 else { return XCTFail("Expected three requests and one separate receipt.") }
+        XCTAssertEqual(rows.map(\.name), ["Lookup", "Lookup", "Lookup", "文本工具"])
+        XCTAssertTrue(rows.allSatisfy { $0.partner == nil })
+        XCTAssertEqual(rows[1].status, .failed); XCTAssertTrue(rows[1].media); XCTAssertTrue(group.startsOpen)
+        guard case .hostedCall(let a) = rows[0].block.value, case .arguments(let args) = a.detail,
+              case .hostedCall(let b) = rows[2].block.value, case .unparsed(let raw) = b.detail else {
+            return XCTFail("Native function arguments must stay literal.")
+        }
+        XCTAssertEqual(args["arg"].text, "<em>原文</em>"); XCTAssertEqual(raw, "未解析参数")
+        XCTAssertFalse(projected(.process, streaming: true).contains { if case .group = $0 { true } else { false } })
+        guard case .group(let live) = projected(.grouped, streaming: true).first else {
+            return XCTFail("Grouped mode also folds during streaming.")
+        }
+        XCTAssertTrue(live.startsOpen); XCTAssertEqual(live.mediaRows, group.mediaRows)
+        // Same flat transcript, different function arguments: neither the history cache
+        // nor the sealed streaming prefix may borrow the old call's display.
+        var edited = input; edited.hostedSegments = [.calls([second])]
+        XCTAssertNil(RenderState.prepared(edited))
+        state.update(edited)
+        try await eventually("changed native-only transcript") { state.blocks == [.hostedCall(HostedFunctionBlock(second))] }
+    }
+
     @MainActor func testReopenedHistoryUsesOnlyTheMatchingFinishedRender() async throws {
         let input = RenderState.Input(source: "**history-\(UUID())**", options: .init(), dark: false,
                                       streaming: false, rules: [], role: "assistant", depth: 0, receipt: false)

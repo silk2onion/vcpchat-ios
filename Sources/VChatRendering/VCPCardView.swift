@@ -230,17 +230,30 @@ struct HostedCallCard: View, Equatable {
     let call: HostedCall
     let options: RenderOptions
     var body: some View {
-        let args = try? JSONDecoder().decode(JSONValue.self, from: Data(call.function.arguments.utf8))
-        if let diary = VCPMarkup.hostedDiary(function: call.function.name, arguments: args) {
-            DiaryCard(entry: diary, closed: true, options: options, hosted: true)
+        let display = HostedFunctionBlock(call)
+        if case .diary = display.detail {
+            HostedCallPayload(call: display, options: options)
         } else {
-            let name = args?["tool_name"].text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let title = "函数调用 · " + (name.isEmpty ? call.function.name : name)
-            FoldedCard(kind: "function", title: title, icon: "function", subtitle: "", initiallyOpen: false, motion: options.motion) {
-                MessageProse(AttributedString(args?.pretty ?? call.function.arguments), style: .code)
-                    .font(.callout.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
+            FoldedCard(kind: "function", title: "函数调用 · " + display.name, icon: "function", subtitle: "", initiallyOpen: false, motion: options.motion) {
+                HostedCallPayload(call: display, options: options)
             }
         }
+    }
+}
+
+struct HostedCallPayload: View {
+    let call: HostedFunctionBlock
+    let options: RenderOptions
+    var body: some View {
+        switch call.detail {
+        case .diary(let entry): DiaryCard(entry: entry, closed: true, options: options, hosted: true)
+        case .arguments(let args): argumentText(args.pretty)
+        case .unparsed(let raw): argumentText(raw)
+        }
+    }
+    private func argumentText(_ text: String) -> some View {
+        MessageProse(AttributedString(text), style: .code)
+            .font(.callout.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

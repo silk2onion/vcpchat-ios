@@ -20,6 +20,12 @@ public actor MessageRenderer {
     private var mathTokens: [MathToken] = []
     private var emphasisMarker = ""
     private var escapedStarMarker = ""
+    func hostedBlocks(_ calls: [HostedCall]) throws -> [RenderBlock] {
+        try calls.map { call in
+            try Task.checkCancellation()
+            return .hostedCall(HostedFunctionBlock(call))
+        }
+    }
     public func render(_ source: String, options: RenderOptions, dark: Bool, streaming: Bool = false, rules: [RegexRule] = [], role: String = "assistant", depth: Int = 0) async throws -> [RenderBlock] {
         try Task.checkCancellation()
         let filtered = rules.isEmpty ? source : try await RegexEngine.shared.apply(source, rules: rules, scope: "frontend", role: role, depth: depth)

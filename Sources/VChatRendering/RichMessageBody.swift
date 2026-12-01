@@ -18,14 +18,15 @@ import AppKit
         return cache
     }()
     static func prepared(_ input: Input) -> [RenderBlock]? {
-        guard !input.streaming, let entry = recent.object(forKey: input.source as NSString), entry.value.input == input else { return nil }
+        guard !input.streaming, let entry = recent.object(forKey: input.cacheKey), entry.value.input == input else { return nil }
         return entry.value.blocks
     }
-    private static func rasterBytes(_ block: RenderBlock) -> Int {
+    private static func payloadBytes(_ block: RenderBlock) -> Int {
         switch block {
+        case .hostedCall(let call): return call.argumentBytes * 2
         case .diagram(_, let raster): return raster.image.map { $0.bytesPerRow * $0.height } ?? 0
-        case .quote(let nested): return nested.reduce(0) { $0 + rasterBytes($1) }
-        case .list(let items, _): return items.reduce(0) { sum, row in row.reduce(sum) { $0 + rasterBytes($1) } }
+        case .quote(let nested): return nested.reduce(0) { $0 + payloadBytes($1) }
+        case .list(let items, _): return items.reduce(0) { sum, row in row.reduce(sum) { $0 + payloadBytes($1) } }
         default: return 0
         }
     }
@@ -35,6 +36,7 @@ import AppKit
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var prefixCache: (source: String, dark: Bool, options: RenderOptions, blocks: [RenderBlock])?
     @ObservationIgnored private var openFence: (source:String,tail:StreamFenceTail)?
+    @ObservationIgnored private var hostedPrefix: (context: Input, segments: [HostedSegment], blocks: [RenderBlock])?
     private func projection(_ input:Input) -> StreamFenceTail? {
         guard input.streaming, input.options.enabled, input.rules.isEmpty else { openFence=nil; return nil }
         var next: StreamFenceTail?
@@ -46,6 +48,34 @@ import AppKit
         return next
     }
     private func render(_ input: Input) async throws -> [RenderBlock] {
+        guard let segments = input.hostedSegments else { return try await renderText(input) }
+        // Only the final text segment can grow. Reuse completed Markdown, receipts and
+        // decoded arguments as the stream advances; prose remains a real group boundary.
+        let liveTail: String? = if input.streaming, case .text(let tail) = segments.last { tail } else { nil }
+        let sealed = segments.prefix(segments.count - (liveTail == nil ? 0 : 1))
+        let context = input.text("", streaming: false)
+        var blocks: [RenderBlock] = [], start = 0
+        if let cached = hostedPrefix, cached.context == context, sealed.starts(with: cached.segments) {
+            blocks = cached.blocks; start = cached.segments.count
+        } else { hostedPrefix = nil }
+        if start < sealed.count {
+            for segment in sealed.dropFirst(start) {
+                try Task.checkCancellation()
+                switch segment {
+                case .calls(let calls): blocks += try await MessageRenderer.shared.hostedBlocks(calls)
+                case .text(let text), .receipt(let text):
+                    if !text.isEmpty { blocks += try await renderText(context.text(text, streaming: false)) }
+                }
+            }
+            try Task.checkCancellation()
+            hostedPrefix = (context, Array(sealed), blocks)
+        }
+        if let liveTail, !liveTail.isEmpty {
+            blocks += try await renderText(context.text(liveTail, streaming: true))
+        }
+        return blocks
+    }
+    private func renderText(_ input: Input) async throws -> [RenderBlock] {
         if input.receipt {
             return try await MessageRenderer.shared.receiptBlocks(input.source, options: input.options, dark: input.dark)
         }
@@ -63,7 +93,24 @@ import AppKit
         return try await MessageRenderer.shared.render(input.source,options:input.options,dark:input.dark,
             streaming:input.streaming,rules:input.rules,role:input.role,depth:input.depth)
     }
-    struct Input: Equatable { var source: String; var options: RenderOptions; var dark: Bool; var streaming: Bool; var rules: [RegexRule]; var role: String; var depth: Int; var receipt: Bool }
+    struct Input: Equatable {
+        var source: String; var options: RenderOptions; var dark: Bool; var streaming: Bool
+        var rules: [RegexRule]; var role: String; var depth: Int; var receipt: Bool
+        var hostedSegments: [HostedSegment]? = nil
+        var cacheKey: NSString {
+            // Function-only messages can all have the same (empty) flat transcript.
+            if let hostedSegments {
+                for case .calls(let calls) in hostedSegments {
+                    if let id = calls.first?.id, !id.isEmpty { return ("hosted:" + id) as NSString }
+                }
+            }
+            return source as NSString
+        }
+        func text(_ value: String, streaming: Bool) -> Self {
+            .init(source: value, options: options, dark: dark, streaming: streaming,
+                  rules: rules, role: role, depth: depth, receipt: receipt)
+        }
+    }
     func update(_ input: Input) {
         guard requested != input else { return }
         requested = input
@@ -81,8 +128,8 @@ import AppKit
                     if !Task.isCancelled && generation == id, pending == nil || input.streaming && pending?.streaming == true && pending?.source.hasPrefix(input.source) == true {
                         blocks = rendered; streaming = input.streaming; hasRendered = true
                         if !input.streaming {
-                            let cost = rendered.reduce(input.source.utf8.count * 2) { $0 + Self.rasterBytes($1) }
-                            Self.recent.setObject(Entry(Finished(input: input, blocks: rendered)), forKey: input.source as NSString, cost: cost)
+                            let cost = rendered.reduce(input.source.utf8.count * 2) { $0 + Self.payloadBytes($1) }
+                            Self.recent.setObject(Entry(Finished(input: input, blocks: rendered)), forKey: input.cacheKey, cost: cost)
                         }
                     }
                     if input.streaming { try await Task.sleep(for: .milliseconds(70)) }
@@ -92,7 +139,7 @@ import AppKit
             if generation == id { worker = nil }
         }
     }
-    func cancel() { requested = nil; generation = UUID(); worker?.cancel(); worker = nil; pending = nil; prefixCache=nil; openFence=nil }
+    func cancel() { requested = nil; generation = UUID(); worker?.cancel(); worker = nil; pending = nil; prefixCache=nil; openFence=nil; hostedPrefix=nil }
 }
 public struct RichMessageBody: View {
     public var source: String
@@ -120,16 +167,17 @@ public struct RichMessageBody: View {
         self.init(source, options: options)
         receipt = true
     }
+    private var foldsHosted: Bool { role == "assistant" && assistantSegments != nil && (toolDisplay.mode == .grouped || toolDisplay.mode == .process) }
     private var input: RenderState.Input {
         .init(source:source, options:options, dark:scheme == .dark, streaming:streaming,
-              rules:rules, role:role, depth:depth, receipt:receipt)
+              rules:rules, role:role, depth:depth, receipt:receipt, hostedSegments: foldsHosted ? assistantSegments : nil)
     }
     private var plain: Bool { (!receipt || !options.enabled) && rules.isEmpty && (!options.enabled || (!source.contains("http://") && !source.contains("https://") && !(source.contains("@") && source.contains(".")) && (!source.hasPrefix("- ") && !source.contains("\n- ") && !source.contains("\n1. ") && !source.hasPrefix("1. ") && !source.contains(where: { "`~*#_[]<>$|\\".contains($0) })))) }
     private var openPhoto: @MainActor (MessageMedia) -> Void {
         { item in selectedGallery = NotePhotoGallery(blocks: rendering.blocks, selected: item) }
     }
     public var body: some View {
-        if role == "assistant", let segments = assistantSegments {
+        if role == "assistant", let segments = assistantSegments, !foldsHosted {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                     switch segment {
@@ -148,22 +196,23 @@ public struct RichMessageBody: View {
                 .sheet(item: $selectedGallery) { NotePhotoPager(gallery: $0, animations: options.motion) }
         } else { content }
     }
+    private var showsPlainText: Bool { !foldsHosted && plain }
     private var content: some View {
         Group {
-            if plain { MessageProse(AttributedString(source)) }
+            if showsPlainText { MessageProse(AttributedString(source)) }
             else if let blocks = rendering.hasRendered || !rendering.blocks.isEmpty ? rendering.blocks : RenderState.prepared(input) {
                 NativeBlocks(blocks: blocks, options: options, streaming: rendering.streaming, display: toolDisplay).equatable()
             } else { Text("正在排版…").font(.caption).foregroundStyle(.secondary).frame(minHeight: 44) }
         }
         .frame(maxWidth: expandsToFill ? .infinity : nil, alignment: .leading)
         .onChange(of: input, initial: true) { _, input in
-            if visible && phase != .background && !plain { rendering.update(input) } else { rendering.cancel() }
+            if visible && phase != .background && !showsPlainText { rendering.update(input) } else { rendering.cancel() }
         }
-        .onAppear { visible = true; if phase != .background && !plain { rendering.update(input) } }
+        .onAppear { visible = true; if phase != .background && !showsPlainText { rendering.update(input) } }
         .onDisappear { visible = false; rendering.cancel() }
         .onChange(of: phase) { _, next in
             if next == .background { rendering.cancel() }
-            else if visible && !plain { rendering.update(input) }
+            else if visible && !showsPlainText { rendering.update(input) }
         }
         .environment(\.openURL, OpenURLAction { url in
             if noteGallery, options.enabled, options.media, NotePhotoGallery.imageLink(url), let item = MessageMedia(source: url.absoluteString), item.kind == "image" {
@@ -215,6 +264,7 @@ private struct NativeBlocks: View, Equatable {
     }
     @ViewBuilder func blockView(_ block: RenderBlock) -> some View {
         switch block {
+        case .hostedCall(let call): HostedCallPayload(call: call, options: options)
         case .html(let source): HTMLIsland(source: source, options: options,streaming: streaming)
         case .buttonReceipt(let title): ButtonReceiptLabel(title: title)
         case .diagram(let source,let raster): VStack(alignment: .leading,spacing: 8) { NativeDiagram(source: source,raster: raster); MessageDisclosure(kind:"diagram",title:"图表源码") { Text("图表源码") } content: { NativeCode(language: "mermaid",source: source,spans: []) } }

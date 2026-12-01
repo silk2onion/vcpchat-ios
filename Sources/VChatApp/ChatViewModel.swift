@@ -268,6 +268,9 @@ struct TopicDraft: Codable, Sendable {
     }
     private func loadDatabase() async {
         #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        if let mode = ProcessInfo.processInfo.environment["VCHAT_TEST_TOOL_MODE"].flatMap(ToolPresentationMode.init(rawValue:)) {
+            appearance.tools = ToolDisplay(mode: mode, expansion: .none)
+        }
         if let (endpoint, testID) = SimulatorReplyFixture.resolve(ProcessInfo.processInfo.environment) {
             do {
                 let container = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -307,9 +310,6 @@ struct TopicDraft: Codable, Sendable {
             loading = false; return
         }
         if let sample = ProcessInfo.processInfo.environment["VCHAT_TEST_DISCLOSURE_MESSAGE"] {
-            if let mode = ProcessInfo.processInfo.environment["VCHAT_TEST_TOOL_MODE"].flatMap(ToolPresentationMode.init(rawValue:)) {
-                appearance.tools = ToolDisplay(mode: mode, expansion: .none)
-            }
             let topic = ChatTopic(id:"test-disclosures",ownerId:"assistant")
             let isUser = ProcessInfo.processInfo.environment["VCHAT_TEST_MESSAGE_ROLE"] == "user"
             let message = StoredMessage(topicID:topic.id,role:isUser ? "user" : "assistant",content:sample,reasoning:isUser ? "" : "这段单独的推理")

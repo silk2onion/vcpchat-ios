@@ -76,7 +76,7 @@ struct ToolTimeline<BlockContent: View>: View {
         return VStack(alignment: .leading,spacing: 0) {
             ToolDisclosureHeader(title: compact && row.hasResult ? title + " · 结果" : title,
                                  detail: detail,status: row.status == .summary ? nil : row.status,
-                                 icon: row.kind.icon,expanded: expanded,animation: animation) {
+                                 icon: row.icon,expanded: expanded,animation: animation) {
                 rows[row.id] = !expanded
                 if let partner = row.partnerID { rows[partner] = !expanded }
             }
@@ -90,7 +90,11 @@ struct ToolTimeline<BlockContent: View>: View {
                     if row.isRequest && row.partner != nil {
                         Text("请求 · " + row.name).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     }
-                    ToolPayload(segment: row.segment, options: options, results: row.block.results)
+                    if case .hostedCall(let call) = row.block.value {
+                        HostedCallPayload(call: call, options: options)
+                    } else if case .vcp(let segment) = row.block.value {
+                        ToolPayload(segment: segment, options: options, results: row.block.results)
+                    }
                     if let result = row.partner {
                         Divider()
                         Text("输出").font(.caption.weight(.semibold)).foregroundStyle(.secondary)

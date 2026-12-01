@@ -53,6 +53,44 @@ final class MessageDisclosureTests: XCTestCase {
         XCTAssertTrue(prose("日记编号 note-407，计算结果 323。", in: app).waitForExistence(timeout: 60), app.debugDescription)
     }
     @MainActor func testHostedCallReloadAndReplay() throws { try hostedRound(background: false) }
+    @MainActor func testGroupedNativeFunctionsAndReceipts() throws { try foldedNativeRound(mode: "grouped") }
+    @MainActor func testCompletedNativeFunctionTurn() throws { try foldedNativeRound(mode: "process") }
+
+    @MainActor private func foldedNativeRound(mode: String) throws {
+        continueAfterFailure = false
+        let base = try XCTUnwrap(ProcessInfo.processInfo.environment["VCHAT_STREAM_FIXTURE"])
+        let app = XCUIApplication()
+        app.launchEnvironment["VCHAT_TEST_TOOL_MODE"] = mode
+        app.launchEnvironment["VCHAT_TEST_LIVE_ENDPOINT"] = base + "/group-fc"
+        app.launchEnvironment["VCHAT_TEST_SYNC_SESSION"] = UUID().uuidString
+        app.launchArguments = ["-native.background-replies", "NO", "-native.server-reply-sync", "NO"]
+        app.launch()
+        let send = app.buttons["发送消息"]
+        XCTAssertTrue(send.waitForExistence(timeout: 20)); send.tap()
+        XCTAssertTrue(prose("已收到两份回执。", in: app).waitForExistence(timeout: 20))
+        let title = mode == "grouped" ? "工具过程 · 2 请求  2 结果" : "已处理 · 2 次工具调用"
+        let group = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        let diary = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "函数调用 · DailyNote")).firstMatch
+        let calc = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "函数调用 · Calculator")).firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(group.value as? String, "已收起"); XCTAssertFalse(diary.exists); XCTAssertFalse(calc.exists)
+        group.tap()
+        XCTAssertTrue(diary.waitForExistence(timeout: 5)); XCTAssertTrue(calc.exists)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).count, 1)
+        diary.tap()
+        XCTAssertTrue(app.staticTexts["海边手记"].waitForExistence(timeout: 5))
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Native functions - " + mode
+        shot.lifetime = .keepAlways; add(shot)
+        diary.tap(); calc.tap()
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "17*19")).firstMatch.waitForExistence(timeout: 5))
+        calc.tap(); group.tap()
+        XCTAssertFalse(calc.exists)
+        app.terminate(); app.launch()
+        XCTAssertTrue(group.waitForExistence(timeout: 15)); XCTAssertEqual(group.value as? String, "已收起")
+        send.tap()
+        XCTAssertTrue(prose("日记编号 note-407，计算结果 323。", in: app).waitForExistence(timeout: 45))
+    }
+
     @MainActor func testHostedCallDurableTransferAndReplay() throws { try hostedRound(background: true) }
     @MainActor private func hostedRound(background: Bool) throws {
         continueAfterFailure = false
